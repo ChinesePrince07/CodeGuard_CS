@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # 🛡️ CodeGuard — Apoio à Revisão de Código Seguro
 
 > *Um revisor de segurança leve, transparente e extensível, onde cada achado pode ser explicado por uma regra legível.*
@@ -193,3 +194,7 @@ pytest -v
 1. **Nunca executa o código analisado:** toda inspeção utiliza apenas leitura textual e `ast.parse`, com proteções contra *Zip Slip* (Path Traversal em `.zip`), limite de tamanho por arquivo (1 MB) e escape HTML completo nos relatórios exportados.
 2. **Escopo da análise:** o CodeGuard não realiza análise interprocedural de fluxo de dados (*taint analysis*) nem substitui ferramentas SAST industriais ou revisão humana de arquitetura e regras de negócio.
 3. **IA generativa opcional e isolada:** desligada por padrão; quando acionada pelo usuário, atua exclusivamente explicando achados já confirmados pelas regras, nunca decidindo se há vulnerabilidade.
+=======
+# CodeGuard
+ um revisor de segurança leve, transparente e extensível, onde cada achado pode ser explicado por uma regra legível.
+>>>>>>> c938a1b98a6147d0102ea15b0c3d7050fa00c510
