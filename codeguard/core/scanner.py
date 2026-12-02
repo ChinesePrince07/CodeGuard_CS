@@ -1,0 +1,504 @@
+"""Orquestrador principal de análise do CodeGuard (RF-01 a RF-11, RF-32 a RF-35, RNF-04)."""
+
+from __future__ import annotations
+
+import fnmatch
+import io
+import os
+import re
+import time
+import zipfile
+from pathlib import Path, PurePosixPath
+from typing import Optional
+
+from codeguard.core.ast_engine import apply_ast_rules
+from codeguard.core.models import (
+    Finding,
+    Rule,
+    ScanConfig,
+    ScanError,
+    ScanResult,
+)
+from codeguard.core.regex_engine import apply_regex_rules
+from codeguard.core.rule_loader import load_rules
+
+EXTENSION_LANGUAGE_MAP: dict[str, str] = {
+    ".py": "python",
+    ".pyw": "python",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".ts": "javascript",
+    ".tsx": "javascript",
+}
+
+CONFIG_FILENAMES: set[str] = {
+    "requirements.txt",
+    "requirements-dev.txt",
+    "package.json",
+}
+
+
+def detect_language(filename: Optional[str] = None, content: str = "") -> Optional[str]:
+    """
+    Detecta a linguagem pela extensão/nome do arquivo ou por heurística de conteúdo (RF-04).
+    Retorna 'python', 'javascript', 'config' ou None quando não suportada.
+    """
+    if filename:
+        base = os.path.basename(filename).lower()
+        if base in CONFIG_FILENAMES or (base.startswith("requirements") and base.endswith(".txt")):
+            return "config"
+        _, ext = os.path.splitext(base)
+        if ext in EXTENSION_LANGUAGE_MAP:
+            return EXTENSION_LANGUAGE_MAP[ext]
+        # Se há extensão explícita desconhecida, sinaliza como não suportada
+        if ext:
+            return None
+
+    # Heurística por conteúdo para trechos colados sem extensão
+    sample = content.strip()
+    if not sample:
+        return None
+
+    js_signals = (
+        r"\b(const|let|var)\s+[A-Za-z_$]",
+        r"\bfunction\s+[A-Za-z_$]*\s*\(",
+        r"=>\s*\{",
+        r"\brequire\s*\(",
+        r"\bmodule\.exports\b",
+        r"\bconsole\.(log|error|warn)\s*\(",
+        r"\bdocument\.(getElementById|write|querySelector)\b",
+        r"\bres\.(send|json|status|cookie)\s*\(",
+    )
+    py_signals = (
+        r"^\s*def\s+[A-Za-z_]\w*\s*\(",
+        r"^\s*from\s+[A-Za-z0-9_.]+\s+import\s+",
+        r"^\s*import\s+[A-Za-z0-9_.]+",
+        r"@app\.(route|get|post|put|delete)",
+        r"\bNone\b|\bTrue\b|\bFalse\b",
+        r"\bos\.environ\b|\bsubprocess\.",
+    )
+
+    js_score = sum(1 for pat in js_signals if re.search(pat, sample, re.MULTILINE))
+    py_score = sum(1 for pat in py_signals if re.search(pat, sample, re.MULTILINE))
+
+    if js_score > py_score and js_score >= 1:
+        return "javascript"
+    if py_score >= 1:
+        return "python"
+    if sample.startswith("{") and '"dependencies"' in sample:
+        return "config"
+    # Fallback amigável em colagem curta (ex.: API_KEY = "sk-12345678")
+    return "python"
+
+
+def _is_unsafe_archive_path(entry_name: str) -> bool:
+    """Proteção contra Path Traversal / Zip Slip (RNF-04)."""
+    normalized = entry_name.replace("\\", "/")
+    if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+        return True
+    parts = PurePosixPath(normalized).parts
+    return ".." in parts
+
+
+class CodeGuardScanner:
+    """Scanner principal: aplica catálogo de regras sobre trechos, arquivos, diretórios ou .zip."""
+
+    def __init__(
+        self,
+        rules: Optional[list[Rule]] = None,
+        rules_dir: Optional[Path | str] = None,
+        config: Optional[ScanConfig] = None,
+    ) -> None:
+        self.all_rules: list[Rule] = rules if rules is not None else load_rules(rules_dir)
+        self.config: ScanConfig = config or ScanConfig()
+
+    def active_rules(self) -> list[Rule]:
+        """Filtra regras ativas conforme habilitação/desabilitação e severidade mínima (RF-17, RF-34)."""
+        selected: list[Rule] = []
+        for rule in self.all_rules:
+            if not rule.enabled:
+                continue
+            if self.config.enabled_rule_ids is not None and rule.id not in self.config.enabled_rule_ids:
+                continue
+            if rule.id in self.config.disabled_rule_ids:
+                continue
+            if rule.severity.rank < self.config.min_severity.rank:
+                continue
+            selected.append(rule)
+        return selected
+
+    def _is_excluded_path(self, rel_path: str) -> bool:
+        norm = rel_path.replace("\\", "/")
+        parts = [p for p in norm.split("/") if p and p != "."]
+        for part in parts[:-1]:
+            if part in self.config.excluded_dirs:
+                return True
+        for pattern in self.config.excluded_patterns:
+            if fnmatch.fnmatch(norm, pattern) or fnmatch.fnmatch(os.path.basename(norm), pattern):
+                return True
+        return False
+
+    def _scan_single_text(
+        self,
+        content: str,
+        display_path: str,
+        language: Optional[str],
+        rules: list[Rule],
+        result: ScanResult,
+    ) -> None:
+        detected_lang = language or detect_language(filename=display_path, content=content)
+        if not detected_lang:
+            result.skipped_files.append(
+                {"file": display_path, "reason": "Linguagem ou extensão não suportada"}
+            )
+            return
+
+        result.scanned_files.append(display_path)
+
+        regex_findings, regex_ignored = apply_regex_rules(
+            content=content,
+            file_path=display_path,
+            language=detected_lang,
+            rules=rules,
+        )
+        result.findings.extend(regex_findings)
+        result.ignored_findings.extend(regex_ignored)
+
+        if detected_lang == "python":
+            ast_findings, ast_ignored, ast_errors = apply_ast_rules(
+                content=content,
+                file_path=display_path,
+                rules=rules,
+            )
+            result.findings.extend(ast_findings)
+            result.ignored_findings.extend(ast_ignored)
+            result.errors.extend(ast_errors)
+
+        # Deduplicação por (arquivo, linha, rule_id)
+        deduped: list[Finding] = []
+        seen_keys: set[tuple[str, int, str]] = set()
+        for finding in result.findings:
+            key = (finding.file_path, finding.line, finding.rule_id)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                deduped.append(finding)
+        result.findings = deduped
+
+    def scan_snippet(
+        self,
+        code: str,
+        language: Optional[str] = None,
+        virtual_filename: str = "trecho_colado",
+    ) -> ScanResult:
+        """Analisa um trecho de código colado diretamente pelo usuário (RF-02)."""
+        t0 = time.perf_counter()
+        result = ScanResult()
+
+        if not code or not code.strip():
+            result.errors.append(
+                ScanError(
+                    file_path=virtual_filename,
+                    error_type="EmptyInput",
+                    message="O trecho de código enviado está vazio.",
+                )
+            )
+            result.duration_ms = (time.perf_counter() - t0) * 1000
+            return result.finalize()
+
+        encoded_len = len(code.encode("utf-8", errors="replace"))
+        if encoded_len > self.config.max_file_size_bytes:
+            result.errors.append(
+                ScanError(
+                    file_path=virtual_filename,
+                    error_type="FileTooLarge",
+                    message=(
+                        f"Trecho excede o limite máximo permitido de "
+                        f"{self.config.max_file_size_bytes // 1024} KB."
+                    ),
+                )
+            )
+            result.duration_ms = (time.perf_counter() - t0) * 1000
+            return result.finalize()
+
+        chosen_lang = language.lower() if language and language != "auto" else detect_language(None, code)
+        rules = self.active_rules()
+        self._scan_single_text(code, virtual_filename, chosen_lang, rules, result)
+        result.duration_ms = (time.perf_counter() - t0) * 1000
+        return result.finalize()
+
+    def scan_uploaded_files(self, files: list[tuple[str, bytes]]) -> ScanResult:
+        """
+        Analisa um ou mais arquivos enviados por upload (incluindo arquivos .zip) em memória (RF-01, RF-03, RF-05).
+        Nunca grava nem executa arquivos não confiáveis em disco (RNF-04).
+        """
+        t0 = time.perf_counter()
+        result = ScanResult()
+        rules = self.active_rules()
+
+        if len(files) > self.config.max_files_count:
+            result.errors.append(
+                ScanError(
+                    file_path="<upload>",
+                    error_type="TooManyFiles",
+                    message=(
+                        f"Quantidade de arquivos ({len(files)}) excede o limite de "
+                        f"{self.config.max_files_count} arquivos por análise."
+                    ),
+                )
+            )
+            result.duration_ms = (time.perf_counter() - t0) * 1000
+            return result.finalize()
+
+        processed_count = 0
+        for filename, raw_bytes in files:
+            if filename.lower().endswith(".zip"):
+                self._scan_zip_bytes(raw_bytes, filename, rules, result)
+                continue
+
+            if processed_count >= self.config.max_files_count:
+                result.skipped_files.append(
+                    {"file": filename, "reason": "Limite máximo de arquivos atingido"}
+                )
+                continue
+
+            if self._is_excluded_path(filename):
+                result.skipped_files.append({"file": filename, "reason": "Pasta ou padrão excluído"})
+                continue
+
+            if len(raw_bytes) > self.config.max_file_size_bytes:
+                result.errors.append(
+                    ScanError(
+                        file_path=filename,
+                        error_type="FileTooLarge",
+                        message=(
+                            f"Arquivo ({len(raw_bytes) // 1024} KB) excede o limite de "
+                            f"{self.config.max_file_size_bytes // 1024} KB."
+                        ),
+                    )
+                )
+                continue
+
+            if b"\x00" in raw_bytes[:4096]:
+                result.errors.append(
+                    ScanError(
+                        file_path=filename,
+                        error_type="BinaryFile",
+                        message="Arquivo binário não suportado para análise de código-fonte.",
+                    )
+                )
+                continue
+
+            try:
+                text = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                try:
+                    text = raw_bytes.decode("latin-1")
+                except UnicodeDecodeError as exc:
+                    result.errors.append(
+                        ScanError(
+                            file_path=filename,
+                            error_type="EncodingError",
+                            message=f"Não foi possível decodificar o arquivo como texto: {exc}",
+                        )
+                    )
+                    continue
+
+            processed_count += 1
+            lang = detect_language(filename=filename, content=text)
+            self._scan_single_text(text, filename, lang, rules, result)
+
+        result.duration_ms = (time.perf_counter() - t0) * 1000
+        return result.finalize()
+
+    def _scan_zip_bytes(
+        self,
+        raw_bytes: bytes,
+        archive_name: str,
+        rules: list[Rule],
+        result: ScanResult,
+    ) -> None:
+        """Inspeciona arquivo .zip em memória com defesas contra ZipSlip e ZipBomb (RF-03, RF-05, RNF-04)."""
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
+        except zipfile.BadZipFile:
+            result.errors.append(
+                ScanError(
+                    file_path=archive_name,
+                    error_type="BadZipFile",
+                    message="Arquivo .zip inválido ou corrompido.",
+                )
+            )
+            return
+
+        with zf:
+            infos = [info for info in zf.infolist() if not info.is_dir()]
+            if len(infos) > self.config.max_files_count:
+                result.errors.append(
+                    ScanError(
+                        file_path=archive_name,
+                        error_type="TooManyFilesInZip",
+                        message=(
+                            f"O arquivo .zip contém {len(infos)} arquivos, excedendo o limite de "
+                            f"{self.config.max_files_count}."
+                        ),
+                    )
+                )
+                return
+
+            total_uncompressed = 0
+            for info in infos:
+                entry_path = info.filename
+                if _is_unsafe_archive_path(entry_path):
+                    result.errors.append(
+                        ScanError(
+                            file_path=f"{archive_name}:{entry_path}",
+                            error_type="UnsafeArchivePath",
+                            message="Caminho potencialmente malicioso (Path Traversal / Zip Slip) bloqueado.",
+                        )
+                    )
+                    continue
+
+                if self._is_excluded_path(entry_path):
+                    result.skipped_files.append(
+                        {"file": entry_path, "reason": "Pasta ou padrão excluído"}
+                    )
+                    continue
+
+                total_uncompressed += info.file_size
+                if total_uncompressed > self.config.max_zip_uncompressed_bytes:
+                    result.errors.append(
+                        ScanError(
+                            file_path=archive_name,
+                            error_type="ZipSizeLimitExceeded",
+                            message=(
+                                f"Tamanho total descompactado excede o limite de segurança de "
+                                f"{self.config.max_zip_uncompressed_bytes // (1024 * 1024)} MB."
+                            ),
+                        )
+                    )
+                    break
+
+                if info.file_size > self.config.max_file_size_bytes:
+                    result.errors.append(
+                        ScanError(
+                            file_path=entry_path,
+                            error_type="FileTooLarge",
+                            message=(
+                                f"Arquivo interno excede o limite de "
+                                f"{self.config.max_file_size_bytes // 1024} KB."
+                            ),
+                        )
+                    )
+                    continue
+
+                data = zf.read(info.filename)
+                if b"\x00" in data[:4096]:
+                    result.skipped_files.append(
+                        {"file": entry_path, "reason": "Arquivo binário ignorado"}
+                    )
+                    continue
+
+                try:
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    text = data.decode("latin-1", errors="replace")
+
+                lang = detect_language(filename=entry_path, content=text)
+                self._scan_single_text(text, entry_path, lang, rules, result)
+
+    def scan_path(self, target_path: Path | str) -> ScanResult:
+        """Analisa um arquivo individual, arquivo .zip ou diretório local via CLI/testes (RF-09, RF-31)."""
+        t0 = time.perf_counter()
+        result = ScanResult()
+        path = Path(target_path)
+
+        if not path.exists():
+            result.errors.append(
+                ScanError(
+                    file_path=str(target_path),
+                    error_type="FileNotFound",
+                    message=f"Caminho não encontrado: {target_path}",
+                )
+            )
+            result.duration_ms = (time.perf_counter() - t0) * 1000
+            return result.finalize()
+
+        rules = self.active_rules()
+
+        if path.is_file():
+            if path.suffix.lower() == ".zip":
+                self._scan_zip_bytes(path.read_bytes(), str(path.name), rules, result)
+            else:
+                self._scan_disk_file(path, path.name, rules, result)
+            result.duration_ms = (time.perf_counter() - t0) * 1000
+            return result.finalize()
+
+        # Percorre pasta recursivamente respeitando exclusões e limites
+        collected_files: list[Path] = []
+        for root, dirs, filenames in os.walk(path):
+            dirs[:] = sorted([d for d in dirs if d not in self.config.excluded_dirs])
+            for fname in sorted(filenames):
+                fpath = Path(root) / fname
+                rel = str(fpath.relative_to(path)).replace("\\", "/")
+                if self._is_excluded_path(rel):
+                    result.skipped_files.append({"file": rel, "reason": "Pasta ou padrão excluído"})
+                    continue
+                collected_files.append(fpath)
+
+        for idx, fpath in enumerate(collected_files):
+            rel = str(fpath.relative_to(path)).replace("\\", "/")
+            if idx >= self.config.max_files_count:
+                result.skipped_files.append(
+                    {"file": rel, "reason": "Limite máximo de arquivos atingido"}
+                )
+                continue
+            self._scan_disk_file(fpath, rel, rules, result)
+
+        result.duration_ms = (time.perf_counter() - t0) * 1000
+        return result.finalize()
+
+    def _scan_disk_file(
+        self,
+        fpath: Path,
+        display_path: str,
+        rules: list[Rule],
+        result: ScanResult,
+    ) -> None:
+        try:
+            size = fpath.stat().st_size
+            if size > self.config.max_file_size_bytes:
+                result.errors.append(
+                    ScanError(
+                        file_path=display_path,
+                        error_type="FileTooLarge",
+                        message=(
+                            f"Arquivo ({size // 1024} KB) excede o limite de "
+                            f"{self.config.max_file_size_bytes // 1024} KB."
+                        ),
+                    )
+                )
+                return
+            raw = fpath.read_bytes()
+        except OSError as exc:
+            result.errors.append(
+                ScanError(
+                    file_path=display_path,
+                    error_type="OSError",
+                    message=f"Erro ao ler arquivo: {exc}",
+                )
+            )
+            return
+
+        if b"\x00" in raw[:4096]:
+            result.skipped_files.append({"file": display_path, "reason": "Arquivo binário ignorado"})
+            return
+
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("latin-1", errors="replace")
+
+        lang = detect_language(filename=display_path, content=text)
+        self._scan_single_text(text, display_path, lang, rules, result)

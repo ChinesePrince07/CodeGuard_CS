@@ -1,0 +1,18 @@
+id: CG-003
+name: Hash criptográfico fraco para senha (MD5/SHA-1)
+languages: [python, javascript]
+severity: high
+category: A02:2021 - Cryptographic Failures
+cwe: CWE-328
+phase: MVP
+engine: regex
+patterns:
+  - '(?i)\bhashlib\.(?:md5|sha1)\s*\('
+  - '(?i)\bcrypto\.createHash\s*\(\s*["''](?:md5|sha1)["'']\s*\)'
+description: Algoritmos rápidos e obsoletos como MD5 e SHA-1 são vulneráveis a colisões, rainbow tables e ataques de força bruta em GPU quando aplicados a senhas.
+recommendation: Utilize algoritmos lentos e com salt embutido projetados para senhas, como bcrypt, Argon2id ou scrypt/PBKDF2.
+bad_example: 'pwd_hash = hashlib.md5(password.encode()).hexdigest()'
+good_example: 'pwd_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt())'
+references:
+  - https://cwe.mitre.org/data/definitions/328.html
+  - https://owasp.org/Top10/A02_2021-Cryptographic_Failures/

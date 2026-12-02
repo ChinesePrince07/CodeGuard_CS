@@ -1,0 +1,27 @@
+id: CG-020
+name: Upload de arquivo sem validação de tipo, extensão ou nome seguro
+languages: [python]
+severity: medium
+category: A04:2021 - Insecure Design
+cwe: CWE-434
+phase: Completa
+engine: ast
+ast_check: unvalidated_upload
+description: Salvar arquivos enviados pelo usuário diretamente no sistema de arquivos sem validar extensão permitida, tipo MIME, tamanho máximo e sanitização do nome permite Path Traversal ou execução remota de scripts.
+recommendation: Valide a extensão em uma allowlist restrita, limite o tamanho do upload (MAX_CONTENT_LENGTH), aplique werkzeug.utils.secure_filename e armazene fora da raiz pública executável.
+bad_example: |
+  @app.post("/upload")
+  def upload():
+      arquivo = request.files["doc"]
+      arquivo.save(f"/var/uploads/{arquivo.filename}")
+good_example: |
+  @app.post("/upload")
+  def upload():
+      arquivo = request.files["doc"]
+      if not allowed_file(arquivo.filename):
+          abort(400)
+      nome = secure_filename(arquivo.filename)
+      arquivo.save(os.path.join(UPLOAD_DIR, nome))
+references:
+  - https://cwe.mitre.org/data/definitions/434.html
+  - https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html

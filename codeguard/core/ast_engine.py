@@ -1,0 +1,473 @@
+"""Motor de análise estrutural por AST (Abstract Syntax Tree) para Python (RF-08)."""
+
+from __future__ import annotations
+
+import ast
+from typing import Callable, Optional
+
+from codeguard.core.models import Finding, IgnoredFinding, Rule, ScanError
+from codeguard.core.regex_engine import check_suppression, extract_context
+
+ROUTE_HTTP_METHODS = {"route", "get", "post", "put", "delete", "patch"}
+
+AUTH_DECORATOR_KEYWORDS = {
+    "login_required",
+    "jwt_required",
+    "auth_required",
+    "requires_auth",
+    "token_required",
+    "permission_required",
+    "permissions_required",
+    "roles_required",
+    "admin_required",
+    "authenticated",
+}
+
+AUTH_BODY_KEYWORDS = {
+    "current_user",
+    "get_current_user",
+    "verify_token",
+    "verify_jwt",
+    "check_auth",
+    "require_auth",
+    "is_authenticated",
+    "oauth2_scheme",
+    "session.get",
+}
+
+PUBLIC_ROUTE_NAMES = {
+    "login",
+    "logout",
+    "register",
+    "signup",
+    "health",
+    "healthcheck",
+    "ping",
+    "index",
+    "home",
+    "public",
+    "docs",
+    "openapi",
+}
+
+OWNERSHIP_KEYWORDS = {
+    "current_user",
+    "owner_id",
+    "check_owner",
+    "verify_owner",
+    "authorize",
+    "has_permission",
+    "is_admin",
+    "g.user",
+    "session",
+    "user_id == ",
+    "!= current_user",
+    "== current_user",
+}
+
+ID_PARAM_NAMES = {
+    "id",
+    "user_id",
+    "account_id",
+    "order_id",
+    "doc_id",
+    "document_id",
+    "invoice_id",
+    "profile_id",
+    "item_id",
+    "record_id",
+}
+
+DB_ACCESS_METHODS = {
+    "get",
+    "get_or_404",
+    "filter",
+    "filter_by",
+    "execute",
+    "find_one",
+    "delete",
+    "update",
+    "select",
+}
+
+VALIDATION_INDICATORS = {
+    "int(",
+    "float(",
+    "bool(",
+    "uuid(",
+    "UUID(",
+    "validate",
+    "Schema",
+    "BaseModel",
+    "isdigit(",
+    "isalnum(",
+    "isalpha(",
+    "isinstance(",
+    "re.match(",
+    "re.fullmatch(",
+    "clean(",
+    "sanitize",
+    "WTForms",
+    "pydantic",
+}
+
+UPLOAD_VALIDATION_KEYWORDS = {
+    "allowed_file",
+    "allowed_extensions",
+    "ALLOWED_EXTENSIONS",
+    "secure_filename",
+    "content_type",
+    "mimetype",
+    "max_size",
+    "MAX_CONTENT_LENGTH",
+    "content_length",
+    ".endswith(",
+}
+
+
+def _decorator_to_str(node: ast.AST) -> str:
+    try:
+        return ast.unparse(node)
+    except Exception:
+        return ""
+
+
+def _is_route_function(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[bool, list[str]]:
+    """Identifica se a função possui decorador de rota Flask/FastAPI/Blueprint."""
+    decorators_str = [_decorator_to_str(d) for d in func_node.decorator_list]
+    for dec in func_node.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if isinstance(target, ast.Attribute) and target.attr in ROUTE_HTTP_METHODS:
+            return True, decorators_str
+    return False, decorators_str
+
+
+def _is_public_endpoint(func_node: ast.FunctionDef | ast.AsyncFunctionDef, decorators_str: list[str]) -> bool:
+    name_low = func_node.name.lower()
+    if name_low in PUBLIC_ROUTE_NAMES or name_low.startswith("public_"):
+        return True
+    for dec in decorators_str:
+        dec_low = dec.lower()
+        if any(f"'/{pub}'" in dec_low or f'"/{pub}"' in dec_low for pub in ("login", "health", "register", "signup", "ping")):
+            return True
+    return False
+
+
+def _has_auth_protection(func_node: ast.FunctionDef | ast.AsyncFunctionDef, decorators_str: list[str]) -> bool:
+    # 1. Decorador de autenticação explícito
+    for dec in decorators_str:
+        dec_low = dec.lower()
+        if any(auth_kw in dec_low for auth_kw in AUTH_DECORATOR_KEYWORDS):
+            return True
+
+    # 2. FastAPI Depends(...) nos parâmetros da função
+    all_args = list(func_node.args.args) + list(func_node.args.kwonlyargs)
+    defaults = list(func_node.args.defaults) + [d for d in func_node.args.kw_defaults if d is not None]
+    for arg in all_args:
+        arg_name = arg.arg.lower()
+        if arg_name in ("current_user", "auth_user", "authenticated_user", "token_data"):
+            return True
+        if arg.annotation:
+            ann_str = _decorator_to_str(arg.annotation).lower()
+            if "depends" in ann_str and any(k in ann_str for k in ("auth", "user", "token", "oauth")):
+                return True
+
+    for default_node in defaults:
+        def_str = _decorator_to_str(default_node).lower()
+        if "depends(" in def_str and any(k in def_str for k in ("auth", "user", "token", "oauth", "permission")):
+            return True
+
+    # 3. Checagem explícita de sessão/usuário no corpo da rota
+    body_src = _decorator_to_str(func_node).lower()
+    if any(kw.lower() in body_src for kw in AUTH_BODY_KEYWORDS):
+        return True
+    if "session" in body_src and ("401" in body_src or "403" in body_src or "abort(" in body_src or "redirect(" in body_src):
+        return True
+
+    return False
+
+
+def _check_unprotected_routes(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-013: Detecta rotas Flask/FastAPI sem proteção de autenticação."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            is_route, decorators_str = _is_route_function(node)
+            if not is_route:
+                continue
+            if _is_public_endpoint(node, decorators_str):
+                continue
+            if not _has_auth_protection(node, decorators_str):
+                hits.append((node.lineno, node.col_offset + 1, None))
+    return hits
+
+
+def _check_idor_routes(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-014: Detecta rotas que recebem ID de recurso/usuário e acessam dados sem checar vínculo de dono."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        is_route, _ = _is_route_function(node)
+        if not is_route:
+            continue
+
+        arg_names = {a.arg.lower() for a in node.args.args}
+        matched_ids = arg_names.intersection(ID_PARAM_NAMES) | {
+            a for a in arg_names if a.endswith("_id")
+        }
+        if not matched_ids:
+            continue
+
+        # Verifica se há acesso a banco/modelo usando esse ID
+        has_db_lookup = False
+        lookup_line = node.lineno
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                if sub.func.attr in DB_ACCESS_METHODS:
+                    call_src = _decorator_to_str(sub)
+                    if any(param in call_src for param in matched_ids):
+                        has_db_lookup = True
+                        lookup_line = getattr(sub, "lineno", node.lineno)
+                        break
+
+        if not has_db_lookup:
+            continue
+
+        # Verifica se o corpo da função valida propriedade/autorização do objeto
+        func_src = "\n".join(lines[node.lineno - 1 : getattr(node, "end_lineno", node.lineno)])
+        if any(own_kw in func_src for own_kw in OWNERSHIP_KEYWORDS):
+            continue
+
+        hits.append((lookup_line, 1, None))
+    return hits
+
+
+def _is_request_input_expr(node: ast.AST) -> bool:
+    """Identifica acessos diretos a request.args, request.form, request.json, request.values ou request.get_json()."""
+    src = _decorator_to_str(node)
+    patterns = (
+        "request.args",
+        "request.form",
+        "request.json",
+        "request.values",
+        "request.get_json(",
+        "request.data",
+    )
+    return any(src.startswith(p) or f"({p}" in src for p in patterns)
+
+
+def _check_unvalidated_input(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-015: Detecta uso direto de entrada HTTP (request.args/form/json) sem validação de tipo/esquema/condição."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+
+    for func in ast.walk(tree):
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        func_src = "\n".join(lines[func.lineno - 1 : getattr(func, "end_lineno", func.lineno)])
+
+        # Se a função usa esquema de validação explícito (Pydantic, Marshmallow, WTForms)
+        if any(schema_kw in func_src for schema_kw in ("Schema(", "BaseModel", "validate_on_submit")):
+            continue
+
+        tainted_vars: dict[str, int] = {}
+        validated_vars: set[str] = set()
+
+        for stmt in ast.walk(func):
+            # Captura atribuições x = request.args.get(...) ou x = request.form['...']
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                var_name = stmt.targets[0].id
+                val_src = _decorator_to_str(stmt.value)
+                if _is_request_input_expr(stmt.value):
+                    if any(v in val_src for v in VALIDATION_INDICATORS):
+                        validated_vars.add(var_name)
+                    else:
+                        tainted_vars[var_name] = stmt.lineno
+
+            # Captura validações em blocos if (ex.: if not user_input or not user_input.isdigit(): ...)
+            if isinstance(stmt, ast.If):
+                cond_src = _decorator_to_str(stmt.test)
+                for var_name in list(tainted_vars.keys()):
+                    if var_name in cond_src:
+                        validated_vars.add(var_name)
+
+            # Captura passagem direta de request.args[...] dentro de chamadas de função (exceto conversores/validadores)
+            if isinstance(stmt, ast.Call):
+                func_name_str = _decorator_to_str(stmt.func)
+                if func_name_str in ("int", "float", "bool", "len", "isinstance") or any(
+                    func_name_str.endswith(x) for x in ("get", "get_json", "strip")
+                ):
+                    continue
+                for arg in stmt.args:
+                    if _is_request_input_expr(arg):
+                        arg_src = _decorator_to_str(arg)
+                        if not any(v in arg_src for v in VALIDATION_INDICATORS):
+                            ln = getattr(stmt, "lineno", func.lineno)
+                            if ln not in seen_lines:
+                                seen_lines.add(ln)
+                                hits.append((ln, getattr(stmt, "col_offset", 0) + 1, None))
+
+        # Se variável atribuída de request.* nunca passou por validação na função e foi usada em operações subsequentes
+        for var_name, assign_line in tainted_vars.items():
+            if var_name in validated_vars:
+                continue
+            # Verifica se a linha de atribuição ou uso posterior tem validação
+            if any(v in func_src for v in VALIDATION_INDICATORS if f"{v}{var_name}" in func_src or f"{var_name}." in func_src and any(m in func_src for m in (".isdigit()", ".isalnum()", ".isalpha()"))):
+                continue
+            if assign_line not in seen_lines:
+                seen_lines.add(assign_line)
+                hits.append((assign_line, 1, None))
+
+    return hits
+
+
+def _check_exposed_exceptions(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-018: Detecta blocos except que retornam stack trace ou mensagem bruta da exceção na resposta HTTP."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ExceptHandler):
+            continue
+        exc_var = node.name  # ex.: 'e' em 'except Exception as e:'
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Return) and sub.value is not None:
+                ret_src = _decorator_to_str(sub.value)
+                has_traceback = "traceback.format_exc" in ret_src or "format_exception" in ret_src
+                has_raw_exc = bool(
+                    exc_var
+                    and (
+                        f"str({exc_var})" in ret_src
+                        or f"repr({exc_var})" in ret_src
+                        or f"{{{exc_var}}}" in ret_src
+                    )
+                )
+                if has_traceback or has_raw_exc:
+                    hits.append((sub.lineno, sub.col_offset + 1, None))
+    return hits
+
+
+def _check_unvalidated_uploads(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-020: Detecta upload de arquivos (request.files / UploadFile / .save()) sem validação de extensão/tipo/tamanho."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        func_src = "\n".join(lines[node.lineno - 1 : getattr(node, "end_lineno", node.lineno)])
+        uses_upload = (
+            "request.files" in func_src
+            or "UploadFile" in func_src
+            or "File(" in func_src
+        )
+        if not uses_upload:
+            continue
+
+        # Procura escrita/salvamento do arquivo enviado
+        save_line: Optional[int] = None
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                if sub.func.attr in ("save", "write"):
+                    save_line = getattr(sub, "lineno", node.lineno)
+                    break
+
+        if save_line is None:
+            continue
+
+        # Verifica se há validação de tipo/extensão E nome seguro / tamanho
+        has_validation = any(kw in func_src for kw in UPLOAD_VALIDATION_KEYWORDS)
+        if not has_validation:
+            hits.append((save_line, 1, None))
+
+    return hits
+
+
+AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]] = {
+    "unprotected_route": _check_unprotected_routes,
+    "idor_route": _check_idor_routes,
+    "unvalidated_input": _check_unvalidated_input,
+    "exposed_exception": _check_exposed_exceptions,
+    "unvalidated_upload": _check_unvalidated_uploads,
+}
+
+
+def apply_ast_rules(
+    content: str,
+    file_path: str,
+    rules: list[Rule],
+) -> tuple[list[Finding], list[IgnoredFinding], list[ScanError]]:
+    """Analisa código Python via AST (sem jamais executá-lo) e aplica regras estruturais."""
+    findings: list[Finding] = []
+    ignored: list[IgnoredFinding] = []
+    errors: list[ScanError] = []
+
+    ast_rules = [
+        r for r in rules if r.applies_to("python") and r.engine in ("ast", "hybrid") and r.ast_check
+    ]
+    if not ast_rules:
+        return findings, ignored, errors
+
+    try:
+        tree = ast.parse(content, filename=file_path)
+    except SyntaxError as exc:
+        errors.append(
+            ScanError(
+                file_path=file_path,
+                error_type="SyntaxError",
+                message=f"Erro de sintaxe Python na linha {exc.lineno}: {exc.msg}",
+            )
+        )
+        return findings, ignored, errors
+
+    lines = content.splitlines()
+
+    for rule in ast_rules:
+        checker = AST_CHECK_REGISTRY.get(rule.ast_check or "")
+        if checker is None:
+            continue
+
+        hits = checker(tree, lines)
+        for line_num, col_num, custom_snippet in hits:
+            raw_line = lines[line_num - 1] if 1 <= line_num <= len(lines) else ""
+            # Também checa comentário de supressão na linha imediatamente acima (útil em decoradores de rota)
+            prev_line = lines[line_num - 2] if line_num >= 2 and line_num - 2 < len(lines) else ""
+            suppression_reason = check_suppression(raw_line, rule.id) or check_suppression(prev_line, rule.id)
+            snippet_text = custom_snippet or raw_line.strip()
+
+            if suppression_reason:
+                ignored.append(
+                    IgnoredFinding(
+                        rule_id=rule.id,
+                        rule_name=rule.name,
+                        severity=rule.severity,
+                        file_path=file_path,
+                        line=line_num,
+                        snippet=snippet_text,
+                        reason=suppression_reason,
+                    )
+                )
+                continue
+
+            before, after = extract_context(lines, line_num)
+            findings.append(
+                Finding(
+                    rule_id=rule.id,
+                    rule_name=rule.name,
+                    severity=rule.severity,
+                    category=rule.category,
+                    cwe=rule.cwe,
+                    file_path=file_path,
+                    line=line_num,
+                    column=col_num,
+                    snippet=snippet_text,
+                    context_before=before,
+                    context_after=after,
+                    description=rule.description,
+                    recommendation=rule.recommendation,
+                    bad_example=rule.bad_example,
+                    good_example=rule.good_example,
+                    references=list(rule.references),
+                    engine="ast",
+                    language="python",
+                )
+            )
+
+    return findings, ignored, errors

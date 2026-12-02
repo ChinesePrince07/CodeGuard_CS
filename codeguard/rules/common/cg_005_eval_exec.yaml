@@ -1,0 +1,18 @@
+id: CG-005
+name: Execução dinâmica de código com eval/exec/Function
+languages: [python, javascript]
+severity: critical
+category: A03:2021 - Injection
+cwe: CWE-95
+phase: MVP
+engine: regex
+patterns:
+  - '(?<![.\w])(?:eval|exec)\s*\('
+  - '\bnew\s+Function\s*\('
+description: Funções como eval(), exec() e new Function() interpretam texto como código executável. Se receberem entrada controlada pelo usuário, permitem execução remota de código arbitrário (RCE).
+recommendation: Substitua eval/exec por parsers seguros de dados (json.loads, JSON.parse, ast.literal_eval) ou mapeamento explícito de operações permitidas.
+bad_example: 'result = eval(user_expression)'
+good_example: 'result = ast.literal_eval(user_expression)'
+references:
+  - https://cwe.mitre.org/data/definitions/95.html
+  - https://owasp.org/Top10/A03_2021-Injection/

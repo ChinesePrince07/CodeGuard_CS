@@ -1,0 +1,21 @@
+id: CG-010
+name: Verificação de certificado TLS/SSL desabilitada
+languages: [python, javascript]
+severity: medium
+category: A02:2021 - Cryptographic Failures
+cwe: CWE-295
+phase: MVP
+engine: regex
+patterns:
+  - '\brequests\.(?:get|post|put|delete|patch|request)\s*\([^)]*\bverify\s*=\s*False\b'
+  - '\bhttpx\.(?:get|post|Client|AsyncClient)\s*\([^)]*\bverify\s*=\s*False\b'
+  - '\bssl\._create_unverified_context\s*\('
+  - '\brejectUnauthorized\s*:\s*false\b'
+  - 'NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["'']?0["'']?'
+description: Desativar a validação do certificado TLS permite ataques Man-in-the-Middle (MitM), possibilitando interceptação e adulteração de tráfego confidencial.
+recommendation: Mantenha a validação de certificados ativa (verify=True / rejectUnauthorized=true) e configure o bundle de autoridades certificadoras (CA) adequado quando necessário.
+bad_example: 'requests.get("https://api.interna.local/dados", verify=False)'
+good_example: 'requests.get("https://api.interna.local/dados", verify="/etc/ssl/certs/ca-interna.pem")'
+references:
+  - https://cwe.mitre.org/data/definitions/295.html
+  - https://owasp.org/Top10/A02_2021-Cryptographic_Failures/

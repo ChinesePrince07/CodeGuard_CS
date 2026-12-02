@@ -1,0 +1,19 @@
+id: CG-008
+name: Modo debug habilitado diretamente no código
+languages: [python, javascript]
+severity: medium
+category: A05:2021 - Security Misconfiguration
+cwe: CWE-489
+phase: MVP
+engine: regex
+patterns:
+  - '\bapp\.run\s*\([^)]*\bdebug\s*=\s*True\b'
+  - '^\s*DEBUG\s*=\s*True\b'
+  - '\bapp\.set\s*\(\s*["'']env["'']\s*,\s*["'']development["'']\s*\)'
+description: Executar a aplicação com debug ativo em ambientes expostos revela variáveis internas, stack traces detalhados e, no caso do Werkzeug/Flask, pode expor um console interativo de execução de código.
+recommendation: Desabilite o modo debug por padrão no código e controle-o exclusivamente por variável de ambiente restrita ao ambiente local.
+bad_example: 'app.run(host="0.0.0.0", debug=True)'
+good_example: 'app.run(host="0.0.0.0", debug=False)'
+references:
+  - https://cwe.mitre.org/data/definitions/489.html
+  - https://owasp.org/Top10/A05_2021-Security_Misconfiguration/

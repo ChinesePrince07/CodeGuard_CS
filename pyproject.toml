@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codeguard"
+version = "1.0.0"
+description = "Ferramenta leve, explicável e baseada em regras para apoio à revisão de código seguro."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "PyYAML>=6.0.1",
+    "Jinja2>=3.1.4",
+    "streamlit>=1.38.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+]
+ai = [
+    "openai>=1.0.0",
+]
+
+[project.scripts]
+codeguard = "codeguard.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]

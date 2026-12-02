@@ -1,0 +1,18 @@
+id: CG-011
+name: Gerador pseudoaleatório inseguro para token ou segredo
+languages: [python, javascript]
+severity: medium
+category: A02:2021 - Cryptographic Failures
+cwe: CWE-338
+phase: MVP
+engine: regex
+patterns:
+  - '(?i)\b\w*(?:token|secret|otp|pin|nonce|salt|session[_-]?id|api[_-]?key|reset[_-]?code)\w*\s*[:=]\s*.*\b(?:random\.(?:random|randint|choice|choices|randrange)|Math\.random\s*\()'
+  - '\bMath\.random\s*\(\s*\)\.toString\s*\(\s*36\s*\)'
+description: Geradores estatísticos como o módulo random do Python e Math.random() do JavaScript são previsíveis e não possuem entropia criptográfica, permitindo adivinhar tokens de sessão ou códigos de recuperação.
+recommendation: Use o módulo secrets em Python (secrets.token_urlsafe) ou crypto.randomBytes / crypto.randomUUID em Node.js e Web Crypto API.
+bad_example: 'reset_token = str(random.randint(100000, 999999))'
+good_example: 'reset_token = secrets.token_urlsafe(32)'
+references:
+  - https://cwe.mitre.org/data/definitions/338.html
+  - https://owasp.org/Top10/A02_2021-Cryptographic_Failures/

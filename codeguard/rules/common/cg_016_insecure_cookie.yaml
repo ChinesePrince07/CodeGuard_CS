@@ -1,0 +1,21 @@
+id: CG-016
+name: Cookie de sessão configurado sem atributos Secure ou HttpOnly
+languages: [python, javascript]
+severity: medium
+category: A05:2021 - Security Misconfiguration
+cwe: CWE-614
+phase: Completa
+engine: regex
+patterns:
+  - '\bSESSION_COOKIE_(?:SECURE|HTTPONLY)\s*=\s*False\b'
+  - '\.set_cookie\s*\((?![^)]*\bhttponly\s*=\s*True\b)(?![^)]*\bsecure\s*=\s*True\b)[^)]*\)'
+  - '\.set_cookie\s*\([^)]*\b(?:httponly|secure)\s*=\s*False\b'
+  - '\bres\.cookie\s*\([^,]+,[^,]+,\s*\{[^}]*\b(?:httpOnly|secure)\s*:\s*false\b'
+  - '\bres\.cookie\s*\(\s*["''][^"'']+["'']\s*,\s*[^,)]+\s*\)'
+description: Cookies sensíveis sem HttpOnly podem ser roubados via JavaScript em falhas XSS, e cookies sem Secure podem trafegar em texto claro por conexões HTTP não criptografadas.
+recommendation: Defina sempre Secure=True, HttpOnly=True e SameSite='Lax' ou 'Strict' ao criar cookies de sessão ou autenticação.
+bad_example: 'resp.set_cookie("session_id", token)'
+good_example: 'resp.set_cookie("session_id", token, httponly=True, secure=True, samesite="Lax")'
+references:
+  - https://cwe.mitre.org/data/definitions/614.html
+  - https://owasp.org/Top10/A05_2021-Security_Misconfiguration/

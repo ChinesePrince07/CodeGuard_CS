@@ -1,0 +1,22 @@
+id: CG-007
+name: Renderização HTML vulnerável a Cross-Site Scripting (XSS)
+languages: [python, javascript]
+severity: high
+category: A03:2021 - Injection
+cwe: CWE-79
+phase: MVP
+engine: regex
+patterns:
+  - '\.innerHTML\s*\+?=\s*(?!["'']\s*["''])'
+  - '\bdocument\.write(?:ln)?\s*\('
+  - '\bdangerouslySetInnerHTML\b'
+  - '\{\{[^}]*\|\s*safe\b[^}]*\}\}'
+  - '\bMarkup\s*\(\s*(?:f["'']|[A-Za-z_]\w*\s*(?:\+|%)|request\.)'
+  - '\brender_template_string\s*\(\s*(?:f["'']|["''][^"'']*["'']\s*\+|request\.)'
+description: Inserir dados não confiáveis diretamente no DOM ou desativar o escape automático de templates permite a execução de scripts maliciosos no navegador da vítima (XSS).
+recommendation: "Utilize textContent no DOM, mantenha o autoescape ativo nos templates Jinja2/React e aplique sanitização estrita (ex.: DOMPurify/Bleach) apenas quando HTML rico for indispensável."
+bad_example: 'element.innerHTML = userComment;'
+good_example: 'element.textContent = userComment;'
+references:
+  - https://cwe.mitre.org/data/definitions/79.html
+  - https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html

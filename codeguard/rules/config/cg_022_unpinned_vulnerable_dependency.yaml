@@ -1,0 +1,20 @@
+id: CG-022
+name: Dependência sem versão fixada ou em versão vulnerável conhecida
+languages: [config]
+severity: low
+category: A06:2021 - Vulnerable and Outdated Components
+cwe: CWE-1104
+phase: Extra
+engine: regex
+patterns:
+  - '^\s*[A-Za-z0-9_.-]+\s*(?:>=|>|~=|!=)\s*[0-9]'
+  - '^\s*(?:flask|django|requests|pyyaml|jinja2|cryptography|pyjwt|sqlalchemy|werkzeug)\s*$'
+  - '"[A-Za-z0-9@_/-]+"\s*:\s*"(?:\*|latest)"'
+  - '(?i)\b(?:pyyaml==(?:3\.|5\.[0-3]\b)|flask==0\.|django==(?:1\.|2\.[0-2]\b)|lodash["'']\s*:\s*["''][\^~]?4\.17\.(?:[0-9]|1[0-9]|20)["''])'
+description: Declarar dependências sem versão exata (ou usando '*' / 'latest' / versões sabidamente vulneráveis) dificulta builds reprodutíveis e expõe a aplicação a CVEs públicas já corrigidas.
+recommendation: Fixe versões exatas (pinning com == no requirements.txt e lockfiles no Node.js) e mantenha rotina periódica de auditoria com pip-audit / npm audit.
+bad_example: 'pyyaml==5.3'
+good_example: 'PyYAML==6.0.2'
+references:
+  - https://cwe.mitre.org/data/definitions/1104.html
+  - https://owasp.org/Top10/A06_2021-Vulnerable_and_Outdated_Components/

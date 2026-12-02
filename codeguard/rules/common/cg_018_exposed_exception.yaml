@@ -1,0 +1,20 @@
+id: CG-018
+name: Exceção interna ou stack trace exposto na resposta ao usuário
+languages: [python, javascript]
+severity: low
+category: A05:2021 - Security Misconfiguration
+cwe: CWE-209
+phase: Completa
+engine: hybrid
+ast_check: exposed_exception
+patterns:
+  - '\bres\.(?:send|json)\s*\([^)]*\b(?:err|error|e)\.stack\b'
+  - '\bres\.status\s*\(\s*\d+\s*\)\.(?:send|json)\s*\([^)]*\b(?:err|error|e)\.stack\b'
+  - '\btraceback\.format_exc\s*\(\s*\)'
+description: Retornar detalhes técnicos de exceções ou stack traces ao cliente revela caminhos internos de arquivos, versões de bibliotecas e estrutura de banco de dados úteis a atacantes.
+recommendation: Registre o stack trace completo apenas nos logs internos do servidor e retorne mensagens genéricas padronizadas ao usuário final.
+bad_example: 'return jsonify({"erro": str(e), "trace": traceback.format_exc()}), 500'
+good_example: 'logger.exception("Falha interna"); return jsonify({"erro": "Erro interno no servidor"}), 500'
+references:
+  - https://cwe.mitre.org/data/definitions/209.html
+  - https://owasp.org/Top10/A05_2021-Security_Misconfiguration/

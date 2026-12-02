@@ -1,0 +1,17 @@
+id: CG-019
+name: Registro de dado sensível (senha, token ou segredo) em logs/console
+languages: [python, javascript]
+severity: medium
+category: A09:2021 - Security Logging and Monitoring Failures
+cwe: CWE-532
+phase: Completa
+engine: regex
+patterns:
+  - '(?i)\b(?:print|console\.(?:log|info|debug|warn|error)|(?:logger|logging)\.(?:debug|info|warning|warn|error|critical))\s*\([^)]*\b(?:password|passwd|senha|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|jwt[_-]?token)\b'
+description: Gravar senhas, chaves de API ou tokens de sessão em saídas de console e arquivos de log expõe credenciais a operadores, sistemas centralizados de monitoramento e backups.
+recommendation: Mascare ou remova campos sensíveis antes de registrar eventos, logando apenas identificadores não confidenciais (como user_id ou request_id).
+bad_example: 'logger.info(f"Tentativa de login de {email} com senha {password}")'
+good_example: 'logger.info("Tentativa de login recebida para user_id=%s", user_id)'
+references:
+  - https://cwe.mitre.org/data/definitions/532.html
+  - https://owasp.org/Top10/A09_2021-Security_Logging_and_Monitoring_Failures/

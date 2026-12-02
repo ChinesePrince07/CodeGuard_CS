@@ -1,0 +1,27 @@
+id: CG-014
+name: Acesso direto a objeto por ID sem checagem de propriedade (IDOR provável)
+languages: [python]
+severity: medium
+category: A01:2021 - Broken Access Control
+cwe: CWE-639
+phase: Completa
+engine: ast
+ast_check: idor_route
+description: A rota busca, altera ou exclui um registro usando o identificador fornecido pelo cliente sem verificar se o recurso pertence ao usuário autenticado (Insecure Direct Object Reference).
+recommendation: "Valide sempre a titularidade ou permissão do usuário autenticado sobre o registro retornado (ex.: filtrar por owner_id == current_user.id) antes de exibir ou modificar dados."
+bad_example: |
+  @app.route("/faturas/<int:invoice_id>")
+  @login_required
+  def ver_fatura(invoice_id):
+      return Invoice.query.get(invoice_id).to_dict()
+good_example: |
+  @app.route("/faturas/<int:invoice_id>")
+  @login_required
+  def ver_fatura(invoice_id):
+      inv = Invoice.query.get_or_404(invoice_id)
+      if inv.owner_id != current_user.id:
+          abort(403)
+      return inv.to_dict()
+references:
+  - https://cwe.mitre.org/data/definitions/639.html
+  - https://cheatsheetseries.owasp.org/cheatsheets/Insecure_Direct_Object_Reference_Prevention_Cheat_Sheet.html

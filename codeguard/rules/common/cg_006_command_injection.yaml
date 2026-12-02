@@ -1,0 +1,20 @@
+id: CG-006
+name: Execução insegura de comando do sistema operacional
+languages: [python, javascript]
+severity: critical
+category: A03:2021 - Injection
+cwe: CWE-78
+phase: MVP
+engine: regex
+patterns:
+  - '\bos\.(?:system|popen)\s*\('
+  - '\bsubprocess\.(?:run|Popen|call|check_call|check_output)\s*\([^)]*\bshell\s*=\s*True\b'
+  - '\bchild_process\.(?:exec|execSync)\s*\('
+  - '\bexec(?:Sync)?\s*\(\s*(?:`[^`]*\$\{|["''][^"'']*["'']\s*\+)'
+description: Invocar comandos do sistema via shell interpretado (os.system, shell=True, child_process.exec) permite injeção de metacaracteres (; && | $()) para executar comandos arbitrários no servidor.
+recommendation: Use APIs que separam o executável da lista de argumentos sem invocar o shell (subprocess.run([...], shell=False) em Python ou child_process.execFile em Node.js).
+bad_example: 'os.system(f"ping -c 1 {host}")'
+good_example: 'subprocess.run(["ping", "-c", "1", host], check=True)'
+references:
+  - https://cwe.mitre.org/data/definitions/78.html
+  - https://cheatsheetseries.owasp.org/cheatsheets/OS_Command_Injection_Defense_Cheat_Sheet.html

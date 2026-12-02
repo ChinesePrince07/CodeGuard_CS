@@ -1,0 +1,23 @@
+id: CG-013
+name: Rota web sem proteção de autenticação
+languages: [python]
+severity: high
+category: A01:2021 - Broken Access Control
+cwe: CWE-306
+phase: Completa
+engine: ast
+ast_check: unprotected_route
+description: Endpoint HTTP (Flask/FastAPI) exposto sem decorador de autenticação, dependência de segurança ou verificação explícita de sessão/usuário autenticado.
+recommendation: Aplique decoradores de autenticação (@login_required, @jwt_required) ou injeção de dependência de usuário autenticado (Depends(get_current_user)) em todas as rotas não públicas.
+bad_example: |
+  @app.route("/admin/usuarios", methods=["DELETE"])
+  def remover_usuarios():
+      return db.delete_all()
+good_example: |
+  @app.route("/admin/usuarios", methods=["DELETE"])
+  @login_required
+  def remover_usuarios():
+      return db.delete_all()
+references:
+  - https://cwe.mitre.org/data/definitions/306.html
+  - https://owasp.org/Top10/A01_2021-Broken_Access_Control/
