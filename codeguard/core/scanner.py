@@ -306,10 +306,13 @@ class CodeGuardScanner:
                     )
                     continue
 
-            processed_count += 1
             lang = detect_language(filename=filename, content=text)
+            if lang is None:
+                # Não suportado: ignora sem consumir o limite de arquivos (Item 8)
+                result.skipped_files.append({"file": filename, "reason": "Linguagem ou extensão não suportada"})
+                continue
+            processed_count += 1
             self._scan_single_text(text, filename, lang, rules, result)
-
         result.duration_ms = (time.perf_counter() - t0) * 1000
         return result.finalize()
 
@@ -461,6 +464,10 @@ class CodeGuardScanner:
                 rel = str(fpath.relative_to(path)).replace("\\", "/")
                 if self._is_excluded_path(rel):
                     result.skipped_files.append({"file": rel, "reason": "Pasta ou padrão excluído"})
+                    continue
+                # Arquivo com extensão/linguagem não suportada: ignora sem consumir o limite (Item 8)
+                if detect_language(filename=fname, content="") is None:
+                    result.skipped_files.append({"file": rel, "reason": "Linguagem ou extensão não suportada"})
                     continue
                 collected_files.append(fpath)
 

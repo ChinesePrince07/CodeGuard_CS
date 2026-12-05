@@ -160,6 +160,25 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
             "arquivos grandes individuais não devem disparar ZipSizeLimitExceeded",
         )
 
+    def test_unsupported_files_do_not_consume_scan_limit(self) -> None:
+        """Arquivos não suportados (imagens) não contam no limite: z.py continua analisado (Item 8)."""
+        cfg = ScanConfig(max_files_count=3)
+        scanner = CodeGuardScanner(config=cfg)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            for i in range(200):
+                (tmp / f"img_{i}.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 50)
+            zpy = tmp / "z.py"
+            zpy.write_text("eval(user_input)\n", encoding="utf-8")
+
+            res = scanner.scan_path(tmp)
+
+            # z.py deve ser analisado (CG-005), não pulado pelo limite de 3 arquivos
+            self.assertTrue(any(f.rule_id == "CG-005" for f in res.findings), "z.py deve ser analisado")
+            self.assertEqual(len(res.scanned_files), 1, "apenas z.py deve ser considerado analisado")
+            self.assertTrue(any("png" in s["file"] for s in res.skipped_files))
+
     def test_oversized_file_limit_and_syntax_error_resilience(self) -> None:
         cfg = ScanConfig(max_file_size_bytes=200)
         scanner = CodeGuardScanner(config=cfg)
