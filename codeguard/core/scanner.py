@@ -335,20 +335,9 @@ class CodeGuardScanner:
 
         with zf:
             infos = [info for info in zf.infolist() if not info.is_dir()]
-            if len(infos) > self.config.max_files_count:
-                result.errors.append(
-                    ScanError(
-                        file_path=archive_name,
-                        error_type="TooManyFilesInZip",
-                        message=(
-                            f"O arquivo .zip contém {len(infos)} arquivos, excedendo o limite de "
-                            f"{self.config.max_files_count}."
-                        ),
-                    )
-                )
-                return
 
             total_uncompressed = 0
+            analyzed_count = 0
             for info in infos:
                 entry_path = info.filename
                 if _is_unsafe_archive_path(entry_path):
@@ -364,6 +353,20 @@ class CodeGuardScanner:
                 if self._is_excluded_path(entry_path):
                     result.skipped_files.append(
                         {"file": entry_path, "reason": "Pasta ou padrão excluído"}
+                    )
+                    continue
+
+                # Extensão não suportada: ignora sem consumir o limite de arquivos (Itens 6 e 8)
+                if detect_language(filename=entry_path, content="") is None:
+                    result.skipped_files.append(
+                        {"file": entry_path, "reason": "Linguagem ou extensão não suportada"}
+                    )
+                    continue
+
+                # O limite conta apenas arquivos que serão realmente analisados (Item 6)
+                if analyzed_count >= self.config.max_files_count:
+                    result.skipped_files.append(
+                        {"file": entry_path, "reason": "Limite máximo de arquivos atingido"}
                     )
                     continue
 
@@ -419,6 +422,7 @@ class CodeGuardScanner:
 
                 lang = detect_language(filename=entry_path, content=text)
                 self._scan_single_text(text, entry_path, lang, rules, result)
+                analyzed_count += 1
 
     def scan_path(self, target_path: Path | str) -> ScanResult:
         """Analisa um arquivo individual, arquivo .zip ou diretório local via CLI/testes (RF-09, RF-31)."""

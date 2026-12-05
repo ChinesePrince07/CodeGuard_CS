@@ -120,6 +120,25 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
             "entrada com CRC invalido deve gerar ZipEntryError",
         )
 
+    def test_zip_excluded_dirs_do_not_count_toward_file_limit(self) -> None:
+        """Pastas excluídas (node_modules) não contam no limite: app.py continua analisado."""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("app.py", 'SECRET_KEY = "sk-1234567890abcdef"\n')
+            for i in range(250):
+                zf.writestr(f"node_modules/pkg_{i}/mod.js", 'const apiKey = "sk-1234567890abcdef";\n')
+
+        scanner = CodeGuardScanner()
+        res = scanner.scan_uploaded_files([("projeto.zip", buf.getvalue())])
+
+        # app.py analisado (CG-001); node_modules excluídos, não contam no limite
+        self.assertTrue(any(f.rule_id == "CG-001" for f in res.findings), "app.py deve ser analisado")
+        self.assertFalse(
+            any(e.error_type == "TooManyFilesInZip" for e in res.errors),
+            "node_modules excluídos não devem disparar TooManyFilesInZip",
+        )
+        self.assertTrue(any("node_modules" in s["file"] for s in res.skipped_files))
+
     def test_oversized_file_limit_and_syntax_error_resilience(self) -> None:
         cfg = ScanConfig(max_file_size_bytes=200)
         scanner = CodeGuardScanner(config=cfg)
