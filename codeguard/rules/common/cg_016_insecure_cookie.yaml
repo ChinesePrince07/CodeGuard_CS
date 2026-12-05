@@ -5,13 +5,12 @@ severity: medium
 category: A05:2021 - Security Misconfiguration
 cwe: CWE-614
 phase: Completa
-engine: regex
-patterns:
-  - '\bSESSION_COOKIE_(?:SECURE|HTTPONLY)\s*=\s*False\b'
-  - '\.set_cookie\s*\((?![^)]*\bhttponly\s*=\s*True\b)(?![^)]*\bsecure\s*=\s*True\b)[^)]*\)'
-  - '\.set_cookie\s*\([^)]*\b(?:httponly|secure)\s*=\s*False\b'
-  - '\bres\.cookie\s*\([^,]+,[^,]+,\s*\{[^}]*\b(?:httpOnly|secure)\s*:\s*false\b'
-  - '\bres\.cookie\s*\(\s*["''][^"'']+["'']\s*,\s*[^,)]+\s*\)'
+engine: hybrid
+ast_check: insecure_cookie
+# Padrões JavaScript (em Python a deteccao e feita pelo checker AST insecure_cookie).
+patterns: |
+  \bres\.cookie\s*\(\s*['"][^'"]+['"]\s*,\s*[^,)]+\s*\)
+  \bres\.cookie\s*\([^,]+,[^,]+,\s*\{[^}]*\b(?:httpOnly|secure)\s*:\s*false\b
 description: Cookies sensíveis sem HttpOnly podem ser roubados via JavaScript em falhas XSS, e cookies sem Secure podem trafegar em texto claro por conexões HTTP não criptografadas.
 recommendation: Defina sempre Secure=True, HttpOnly=True e SameSite='Lax' ou 'Strict' ao criar cookies de sessão ou autenticação.
 bad_example: 'resp.set_cookie("session_id", token)'

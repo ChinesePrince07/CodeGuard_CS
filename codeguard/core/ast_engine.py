@@ -445,12 +445,47 @@ def _check_unvalidated_uploads(tree: ast.AST, lines: list[str]) -> list[tuple[in
     return hits
 
 
+def _cookie_kw_value(keywords: list[ast.keyword], name: str) -> Optional[bool]:
+    """Retorna True/False se o keyword for um literal booleano, None se nao presente ou nao literal."""
+    for kw in keywords:
+        if kw.arg == name:
+            if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, bool):
+                return kw.value.value
+            return None
+    return None
+
+
+def _check_insecure_cookie(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-016: Cookie sem httponly ou secure (Python; JS usa regex)."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "set_cookie":
+            http = _cookie_kw_value(node.keywords, "httponly")
+            sec = _cookie_kw_value(node.keywords, "secure")
+            if http is not True or sec is not True:
+                hits.append((node.lineno, node.col_offset + 1, None))
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in (
+                    "SESSION_COOKIE_SECURE",
+                    "SESSION_COOKIE_HTTPONLY",
+                ):
+                    if not (
+                        isinstance(node.value, ast.Constant)
+                        and isinstance(node.value.value, bool)
+                        and node.value.value is True
+                    ):
+                        hits.append((node.lineno, node.col_offset + 1, None))
+    return hits
+
+
 AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]] = {
     "unprotected_route": _check_unprotected_routes,
     "idor_route": _check_idor_routes,
     "unvalidated_input": _check_unvalidated_input,
     "exposed_exception": _check_exposed_exceptions,
     "unvalidated_upload": _check_unvalidated_uploads,
+    "insecure_cookie": _check_insecure_cookie,
 }
 
 

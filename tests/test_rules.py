@@ -241,6 +241,32 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
             'resp.set_cookie("sid", token, httponly=True, secure=True, samesite="Lax")',
         )
 
+    def test_cg_016_cookie_missing_secure(self) -> None:
+        # Falta secure -> deve alertar (apenas httponly=True nao basta)
+        self._assert_rule_behavior(
+            "CG-016",
+            'resp.set_cookie("sid", token, httponly=True)',
+            'resp.set_cookie("sid", token, httponly=True, secure=True)',
+        )
+
+    def test_cg_016_cookie_missing_httponly(self) -> None:
+        # Falta httponly -> deve alertar (apenas secure=True nao basta)
+        self._assert_rule_behavior(
+            "CG-016",
+            'resp.set_cookie("sid", token, secure=True)',
+            'resp.set_cookie("sid", token, httponly=True, secure=True)',
+        )
+
+    def test_cg_016_js_cookie_missing_secure(self) -> None:
+        # JS: cookie sem objeto de opcoes -> alerta (falta secure e httpOnly)
+        self._assert_rule_behavior(
+            "CG-016",
+            'res.cookie("sid", t)',
+            'res.cookie("sid", t, {httpOnly: true, secure: true})',
+            language="javascript",
+            filename="server.js",
+        )
+
     def test_cg_017_insecure_jwt(self) -> None:
         self._assert_rule_behavior(
             "CG-017",

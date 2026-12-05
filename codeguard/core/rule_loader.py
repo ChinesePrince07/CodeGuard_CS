@@ -179,7 +179,8 @@ def validate_rule_dict(data: dict[str, Any], source_file: Optional[str] = None) 
     pattern = str(data["pattern"]) if data.get("pattern") else None
     raw_patterns = data.get("patterns") or []
     if isinstance(raw_patterns, str):
-        raw_patterns = [raw_patterns]
+        # Bloco literal '|' produz uma string com um padrao por linha: divide em itens.
+        raw_patterns = [p for p in raw_patterns.splitlines() if p.strip()]
     patterns = [str(p) for p in raw_patterns if p]
 
     ast_check = str(data["ast_check"]).strip() if data.get("ast_check") else None
