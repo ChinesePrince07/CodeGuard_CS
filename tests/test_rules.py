@@ -198,6 +198,29 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
         pos = self._scan_only_rule("CG-014", vuln, "python", "sample.py")
         self.assertIn("CG-014", pos, "Rota com db.session sem checar dono deve disparar CG-014.")
 
+    def test_cg_013_docstring_does_not_protect_route(self) -> None:
+        """Docstring com 'check current_user' não é proteção real: rota sem auth alerta CG-013."""
+        vuln = (
+            '@app.route("/admin")\n'
+            "def f():\n"
+            '    """TODO: check current_user"""\n'
+            "    return db.all()\n"
+        )
+        pos = self._scan_only_rule("CG-013", vuln, "python", "sample.py")
+        self.assertIn("CG-013", pos, "Rota apenas com docstring de auth deve disparar CG-013.")
+
+    def test_cg_014_docstring_ownership_does_not_protect(self) -> None:
+        """Docstring com owner_id não é checagem de propriedade: IDOR continua alertando CG-014."""
+        vuln = (
+            '@app.route("/pedidos/<int:order_id>")\n'
+            "def ver_pedido(order_id):\n"
+            '    """confere se pedido.owner_id == current_user.id"""\n'
+            "    pedido = Order.query.get(order_id)\n"
+            "    return pedido.to_dict()\n"
+        )
+        pos = self._scan_only_rule("CG-014", vuln, "python", "sample.py")
+        self.assertIn("CG-014", pos, "Rota com apenas docstring de ownership deve disparar CG-014.")
+
     def test_cg_015_unvalidated_input(self) -> None:
         vuln = (
             "def processar():\n"

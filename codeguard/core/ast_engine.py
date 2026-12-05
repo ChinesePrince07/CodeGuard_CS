@@ -93,7 +93,12 @@ def _code_text(func_node: ast.AST) -> str:
     """
     parts: list[str] = []
     for child in ast.walk(func_node):
+        if child is func_node:
+            continue
+        # Ignora literais e docstrings (ast.Expr envolvendo ast.Constant).
         if isinstance(child, ast.Constant):
+            continue
+        if isinstance(child, ast.Expr) and isinstance(child.value, ast.Constant):
             continue
         try:
             parts.append(ast.unparse(child))
