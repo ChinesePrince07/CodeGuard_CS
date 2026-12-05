@@ -5,10 +5,10 @@ severity: critical
 category: A03:2021 - Injection
 cwe: CWE-78
 phase: MVP
-engine: regex
+engine: hybrid
+ast_check: command_injection
+# Padrões JavaScript (em Python a deteccao e feita pelo checker AST command_injection).
 patterns:
-  - '\bos\.(?:system|popen)\s*\('
-  - '\bsubprocess\.(?:run|Popen|call|check_call|check_output)\s*\([^)]*\bshell\s*=\s*True\b'
   - '\bchild_process\.(?:exec|execSync)\s*\('
   - '\bexec(?:Sync)?\s*\(\s*(?:`[^`]*\$\{|["''][^"'']*["'']\s*\+)'
 description: Invocar comandos do sistema via shell interpretado (os.system, shell=True, child_process.exec) permite injeção de metacaracteres (; && | $()) para executar comandos arbitrários no servidor.

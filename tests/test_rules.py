@@ -104,6 +104,27 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
             'subprocess.run(["ls", pasta], check=True)',
         )
 
+    def test_cg_006_command_injection_multiline_shell_true(self) -> None:
+        self._assert_rule_behavior(
+            "CG-006",
+            "subprocess.run(cmd,\n    shell=True)\n",
+            'subprocess.run(["ls", "-l"], shell=False)\n',
+        )
+
+    def test_cg_006_os_system_and_list_args(self) -> None:
+        self._assert_rule_behavior(
+            "CG-006",
+            'os.system(f"ping {host}")\n',
+            'subprocess.run(["ping", host], check=True)\n',
+        )
+
+    def test_cg_006_popen_shell_true_multiline(self) -> None:
+        self._assert_rule_behavior(
+            "CG-006",
+            "subprocess.Popen(\n    cmd,\n    stdout=PIPE,\n    shell=True,\n)\n",
+            "subprocess.Popen(\n    [cmd],\n    stdout=PIPE,\n)\n",
+        )
+
     def test_cg_007_xss_rendering(self) -> None:
         self._assert_rule_behavior(
             "CG-007",

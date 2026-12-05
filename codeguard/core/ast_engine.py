@@ -546,6 +546,40 @@ def _check_sql_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int
     return hits
 
 
+def _dotted_name(node: ast.AST) -> str:
+    """Nome pontilhado de Name/Attribute (ex.: 'subprocess.run'); vazio se não for resolvível."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return ""
+
+
+_SUBPROCESS_FUNCS = {"run", "Popen", "call", "check_call", "check_output"}
+
+
+def _check_command_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-006: os.system/os.popen e subprocess.* com shell=True (em qualquer linha da chamada)."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _dotted_name(node.func)
+        if name in ("os.system", "os.popen"):
+            hits.append((node.lineno, node.col_offset + 1, None))
+            continue
+        prefix, _, func = name.rpartition(".")
+        if prefix == "subprocess" and func in _SUBPROCESS_FUNCS:
+            for kw in node.keywords:
+                if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                    hits.append((node.lineno, node.col_offset + 1, None))
+                    break
+    return hits
+
+
 AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]] = {
     "unprotected_route": _check_unprotected_routes,
     "idor_route": _check_idor_routes,
@@ -554,6 +588,7 @@ AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int
     "unvalidated_upload": _check_unvalidated_uploads,
     "insecure_cookie": _check_insecure_cookie,
     "sql_injection": _check_sql_injection,
+    "command_injection": _check_command_injection,
 }
 
 
