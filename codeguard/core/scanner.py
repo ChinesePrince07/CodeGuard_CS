@@ -8,6 +8,7 @@ import os
 import re
 import time
 import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
@@ -393,7 +394,18 @@ class CodeGuardScanner:
                     )
                     continue
 
-                data = zf.read(info.filename)
+                try:
+                    data = zf.read(info.filename)
+                except (RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error, OSError) as exc:
+                    result.errors.append(
+                        ScanError(
+                            file_path=f"{archive_name}:{entry_path}",
+                            error_type="ZipEntryError",
+                            message=f"Não foi possível ler a entrada '{entry_path}': {exc}",
+                        )
+                    )
+                    continue
+
                 if b"\x00" in data[:4096]:
                     result.skipped_files.append(
                         {"file": entry_path, "reason": "Arquivo binário ignorado"}

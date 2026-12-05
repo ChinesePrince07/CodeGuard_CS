@@ -12,6 +12,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 from codeguard.cli import main as cli_main
 from codeguard.core.ai_assistant import generate_ai_assistance
@@ -67,6 +68,57 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
         self.assertEqual(len(res.findings), 1)
         self.assertTrue(any(e.error_type == "UnsafeArchivePath" for e in res.errors))
         self.assertTrue(any("node_modules" in s["file"] for s in res.skipped_files))
+
+    def test_zip_encrypted_entry_does_not_abort_whole_archive(self) -> None:
+        """Entrada criptografada (RuntimeError no read) gera ScanError e não impede as demais."""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("vuln.py", 'SECRET_KEY = "sk-1234567890abcdef"\n')
+            zf.writestr("encrypted.py", "conteudo qualquer\n")
+
+        dados = buf.getvalue()
+        original_read = zipfile.ZipFile.read
+
+        def fake_read(self, name, *args, **kwargs):
+            if name == "encrypted.py":
+                raise RuntimeError("Arquivo criptografado: senha requerida")
+            return original_read(self, name, *args, **kwargs)
+
+        with mock.patch("zipfile.ZipFile.read", fake_read):
+            scanner = CodeGuardScanner()
+            res = scanner.scan_uploaded_files([("projeto.zip", dados)])
+
+        # vuln.py continua analisado (CG-001); encrypted.py vira ScanError, não exceção
+        self.assertTrue(any(f.rule_id == "CG-001" for f in res.findings), "vuln.py deve continuar sendo analisado")
+        self.assertTrue(
+            any(e.error_type == "ZipEntryError" and "encrypted.py" in e.file_path for e in res.errors),
+            "entrada criptografada deve gerar ZipEntryError",
+        )
+
+    def test_zip_bad_crc_entry_does_not_abort_whole_archive(self) -> None:
+        """Entrada com CRC invalido (BadZipFile no read) gera ScanError e nao impede as demais."""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("vuln.py", 'SECRET_KEY = "sk-1234567890abcdef"\n')
+            zf.writestr("crc_bad.py", "x = 1\n")
+
+        dados = bytearray(buf.getvalue())
+        original_read = zipfile.ZipFile.read
+
+        def fake_read(self, name, *args, **kwargs):
+            if name == "crc_bad.py":
+                raise zipfile.BadZipFile("Bad CRC")
+            return original_read(self, name, *args, **kwargs)
+
+        with mock.patch("zipfile.ZipFile.read", fake_read):
+            scanner = CodeGuardScanner()
+            res = scanner.scan_uploaded_files([("projeto.zip", bytes(dados))])
+
+        self.assertTrue(any(f.rule_id == "CG-001" for f in res.findings), "vuln.py deve continuar sendo analisado")
+        self.assertTrue(
+            any(e.error_type == "ZipEntryError" and "crc_bad.py" in e.file_path for e in res.errors),
+            "entrada com CRC invalido deve gerar ZipEntryError",
+        )
 
     def test_oversized_file_limit_and_syntax_error_resilience(self) -> None:
         cfg = ScanConfig(max_file_size_bytes=200)
