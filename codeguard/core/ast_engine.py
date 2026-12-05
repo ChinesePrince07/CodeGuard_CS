@@ -457,27 +457,47 @@ def _cookie_kw_value(keywords: list[ast.keyword], name: str) -> Optional[bool]:
     return None
 
 
+_COOKIE_CONFIG_KEYS = {"SESSION_COOKIE_SECURE", "SESSION_COOKIE_HTTPONLY"}
+
+
+def _is_true_constant(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and node.value is True
+
+
 def _check_insecure_cookie(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
-    """CG-016: Cookie sem httponly ou secure (Python; JS usa regex)."""
+    """CG-016: cookie sem httponly/secure (set_cookie e configuração de sessão do Flask; JS usa regex)."""
     hits: list[tuple[int, int, Optional[str]]] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "set_cookie":
-            http = _cookie_kw_value(node.keywords, "httponly")
-            sec = _cookie_kw_value(node.keywords, "secure")
-            if http is not True or sec is not True:
-                hits.append((node.lineno, node.col_offset + 1, None))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "set_cookie":
+                http = _cookie_kw_value(node.keywords, "httponly")
+                sec = _cookie_kw_value(node.keywords, "secure")
+                if http is not True or sec is not True:
+                    hits.append((node.lineno, node.col_offset + 1, None))
+            elif node.func.attr in ("update", "from_mapping") and _dotted_name(node.func.value).endswith("config"):
+                bad = any(kw.arg in _COOKIE_CONFIG_KEYS and not _is_true_constant(kw.value) for kw in node.keywords)
+                for arg in node.args:
+                    if isinstance(arg, ast.Dict):
+                        for key, val in zip(arg.keys, arg.values):
+                            if (
+                                isinstance(key, ast.Constant)
+                                and key.value in _COOKIE_CONFIG_KEYS
+                                and not _is_true_constant(val)
+                            ):
+                                bad = True
+                if bad:
+                    hits.append((node.lineno, node.col_offset + 1, None))
         elif isinstance(node, ast.Assign):
             for target in node.targets:
-                if isinstance(target, ast.Name) and target.id in (
-                    "SESSION_COOKIE_SECURE",
-                    "SESSION_COOKIE_HTTPONLY",
-                ):
-                    if not (
-                        isinstance(node.value, ast.Constant)
-                        and isinstance(node.value.value, bool)
-                        and node.value.value is True
-                    ):
-                        hits.append((node.lineno, node.col_offset + 1, None))
+                name = ""
+                if isinstance(target, ast.Name):
+                    name = target.id
+                elif isinstance(target, ast.Attribute):
+                    name = target.attr
+                elif isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
+                    name = str(target.slice.value)
+                if name in _COOKIE_CONFIG_KEYS and not _is_true_constant(node.value):
+                    hits.append((node.lineno, node.col_offset + 1, None))
     return hits
 
 
@@ -504,6 +524,17 @@ def _first_sql_literal(node: ast.AST) -> bool:
     return False
 
 
+def _is_dynamic(node: ast.AST) -> bool:
+    """True se a expressão não for apenas texto/número literal (ou tupla/lista de literais)."""
+    if isinstance(node, ast.Constant):
+        return False
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return any(_is_dynamic(e) for e in node.elts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _is_dynamic(node.left) or _is_dynamic(node.right)
+    return True
+
+
 def _check_sql_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
     """CG-004: SQL montado por interpolar/concatenar variáveis (f-string, +, %, .format)."""
     hits: list[tuple[int, int, Optional[str]]] = []
@@ -525,13 +556,13 @@ def _check_sql_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int
 
         # Concatenação: "SQL..." + var  (lado esquerdo é literal SQL)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            if _first_sql_literal(node.left):
+            if _first_sql_literal(node.left) and _is_dynamic(node.right):
                 add(node)
                 continue
 
         # Operador %: "SQL..." % var
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
-            if _first_sql_literal(node.left):
+            if _first_sql_literal(node.left) and _is_dynamic(node.right):
                 add(node)
                 continue
 
@@ -541,6 +572,7 @@ def _check_sql_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "format"
             and _first_sql_literal(node.func.value)
+            and any(_is_dynamic(a) for a in list(node.args) + [k.value for k in node.keywords])
         ):
             add(node)
             continue
@@ -560,16 +592,46 @@ def _dotted_name(node: ast.AST) -> str:
     return ""
 
 
+def _import_map(tree: ast.AST) -> dict[str, str]:
+    """Mapeia nome local -> nome qualificado a partir de import/from-import (inclui 'as')."""
+    mapping: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    mapping[alias.asname] = alias.name
+                else:
+                    top = alias.name.split(".")[0]
+                    mapping[top] = top
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            for alias in node.names:
+                mapping[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return mapping
+
+
+def _resolved_name(func: ast.AST, imports: dict[str, str]) -> str:
+    """Nome pontilhado da chamada com o primeiro componente resolvido pelos imports."""
+    dotted = _dotted_name(func)
+    if not dotted:
+        return ""
+    first, _, rest = dotted.partition(".")
+    if first in imports:
+        base = imports[first]
+        return f"{base}.{rest}" if rest else base
+    return dotted
+
+
 _SUBPROCESS_FUNCS = {"run", "Popen", "call", "check_call", "check_output"}
 
 
 def _check_command_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
     """CG-006: os.system/os.popen e subprocess.* com shell=True (em qualquer linha da chamada)."""
     hits: list[tuple[int, int, Optional[str]]] = []
+    imports = _import_map(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        name = _dotted_name(node.func)
+        name = _resolved_name(node.func, imports)
         if name in ("os.system", "os.popen"):
             hits.append((node.lineno, node.col_offset + 1, None))
             continue
@@ -597,10 +659,11 @@ def _loader_name(node: ast.AST) -> str:
 def _check_unsafe_deserialization(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
     """CG-009: pickle/cPickle/marshal/dill.load(s), yaml.unsafe_load e yaml.load sem SafeLoader."""
     hits: list[tuple[int, int, Optional[str]]] = []
+    imports = _import_map(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        module, _, func = _dotted_name(node.func).rpartition(".")
+        module, _, func = _resolved_name(node.func, imports).rpartition(".")
         if module in _PICKLE_LIKE_MODULES and func in ("load", "loads"):
             hits.append((node.lineno, node.col_offset + 1, None))
         elif module == "yaml" and func in ("unsafe_load", "unsafe_load_all"):
