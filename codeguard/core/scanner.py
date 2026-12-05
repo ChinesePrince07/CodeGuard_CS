@@ -370,6 +370,20 @@ class CodeGuardScanner:
                     )
                     continue
 
+                # Tamanho individual primeiro: arquivo grande não interrompe o ZIP (Item 7)
+                if info.file_size > self.config.max_file_size_bytes:
+                    result.errors.append(
+                        ScanError(
+                            file_path=entry_path,
+                            error_type="FileTooLarge",
+                            message=(
+                                f"Arquivo interno excede o limite de "
+                                f"{self.config.max_file_size_bytes // 1024} KB."
+                            ),
+                        )
+                    )
+                    continue
+
                 total_uncompressed += info.file_size
                 if total_uncompressed > self.config.max_zip_uncompressed_bytes:
                     result.errors.append(
@@ -383,19 +397,6 @@ class CodeGuardScanner:
                         )
                     )
                     break
-
-                if info.file_size > self.config.max_file_size_bytes:
-                    result.errors.append(
-                        ScanError(
-                            file_path=entry_path,
-                            error_type="FileTooLarge",
-                            message=(
-                                f"Arquivo interno excede o limite de "
-                                f"{self.config.max_file_size_bytes // 1024} KB."
-                            ),
-                        )
-                    )
-                    continue
 
                 try:
                     data = zf.read(info.filename)

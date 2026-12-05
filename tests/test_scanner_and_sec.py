@@ -139,6 +139,27 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
         )
         self.assertTrue(any("node_modules" in s["file"] for s in res.skipped_files))
 
+    def test_zip_large_file_before_app_does_not_abort_archive(self) -> None:
+        """Arquivo acima de max_file_size_bytes antes de app.py não impede app.py (Item 7)."""
+        cfg = ScanConfig(max_file_size_bytes=100, max_zip_uncompressed_bytes=1000)
+        scanner = CodeGuardScanner(config=cfg)
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            # 2 arquivos de 600 bytes (excedem max_file_size=100 e somam 1200 > max_zip=1000)
+            for i in range(2):
+                zf.writestr(f"grande_{i}.py", "x = 1\n" * 120)  # ~600 bytes
+            zf.writestr("app.py", 'SECRET_KEY = "sk-1234567890abcdef"\n')
+
+        res = scanner.scan_uploaded_files([("projeto.zip", buf.getvalue())])
+
+        # app.py deve ser analisado (CG-001); nenhum ZipSizeLimitExceeded por causa dos grandes
+        self.assertTrue(any(f.rule_id == "CG-001" for f in res.findings), "app.py deve ser analisado")
+        self.assertFalse(
+            any(e.error_type == "ZipSizeLimitExceeded" for e in res.errors),
+            "arquivos grandes individuais não devem disparar ZipSizeLimitExceeded",
+        )
+
     def test_oversized_file_limit_and_syntax_error_resilience(self) -> None:
         cfg = ScanConfig(max_file_size_bytes=200)
         scanner = CodeGuardScanner(config=cfg)
