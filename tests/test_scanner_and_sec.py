@@ -1,0 +1,207 @@
+"""
+Testes ponta a ponta de integração, segurança da própria ferramenta (RNF-04, RF-05),
+supressão de falsos positivos (RF-32, RF-33), exportação (RF-28, RF-29), CLI (RF-31)
+e benchmark sobre gabarito (Seção 7).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from codeguard.cli import main as cli_main
+from codeguard.core.ai_assistant import generate_ai_assistance
+from codeguard.core.models import ScanConfig, Severity
+from codeguard.core.scanner import CodeGuardScanner, detect_language
+from codeguard.report.exporter import (
+    export_html,
+    export_json,
+    export_markdown,
+    export_sarif,
+)
+from codeguard.report.metrics import evaluate_against_ground_truth
+
+SAMPLES_DIR = Path(__file__).resolve().parent / "samples"
+
+
+class TestScannerSecurityAndFeatures(unittest.TestCase):
+    def test_language_detection_by_extension_and_content(self) -> None:
+        self.assertEqual(detect_language("app.py"), "python")
+        self.assertEqual(detect_language("server.js"), "javascript")
+        self.assertEqual(detect_language("requirements.txt"), "config")
+        self.assertIsNone(detect_language("imagem.png"))
+        self.assertEqual(detect_language(None, "const x = () => { console.log(1); };"), "javascript")
+        self.assertEqual(detect_language(None, "def soma(a, b):\n    return a + b"), "python")
+
+    def test_suppression_codeguard_ignore_all_and_specific(self) -> None:
+        code = (
+            'API_KEY = "sk-1234567890abcdef"  # codeguard:ignore CG-001\n'
+            'OUTRA_API_KEY = "sk-abcdef1234567890"  # codeguard:ignore CG-999\n'
+            "os.system('whoami')  # codeguard:ignore\n"
+        )
+        scanner = CodeGuardScanner()
+        res = scanner.scan_snippet(code, language="python", virtual_filename="supressao.py")
+
+        # Linha 1 e Linha 3 suprimidas; Linha 2 (ignorou só CG-999) continua gerando CG-001
+        self.assertEqual(len(res.findings), 1)
+        self.assertEqual(res.findings[0].line, 2)
+        self.assertEqual(res.findings[0].rule_id, "CG-001")
+        self.assertEqual(len(res.ignored_findings), 2)
+
+    def test_zip_upload_and_zip_slip_protection(self) -> None:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("src/vuln.py", 'SECRET_KEY = "segredo-exposto-12345"\n')
+            zf.writestr("../../etc/evil.py", 'SECRET_KEY = "tentativa-zip-slip"\n')
+            zf.writestr("node_modules/pkg/index.js", 'const apiKey = "sk-1234567890abcdef";\n')
+
+        scanner = CodeGuardScanner()
+        res = scanner.scan_uploaded_files([("projeto.zip", buf.getvalue())])
+
+        # src/vuln.py analisado; ../../etc/evil.py bloqueado com UnsafeArchivePath; node_modules ignorado
+        self.assertEqual(res.scanned_files, ["src/vuln.py"])
+        self.assertEqual(len(res.findings), 1)
+        self.assertTrue(any(e.error_type == "UnsafeArchivePath" for e in res.errors))
+        self.assertTrue(any("node_modules" in s["file"] for s in res.skipped_files))
+
+    def test_oversized_file_limit_and_syntax_error_resilience(self) -> None:
+        cfg = ScanConfig(max_file_size_bytes=200)
+        scanner = CodeGuardScanner(config=cfg)
+
+        oversized = b"x = 1\n" * 100  # 600 bytes > 200 bytes
+        broken_py = b'API_KEY = "sk-1234567890abcdef"\ndef quebrado(:\n    pass\n'
+        valid_js = b'const x = eval("2 + 2");\n'
+
+        res = scanner.scan_uploaded_files(
+            [
+                ("grande.py", oversized),
+                ("quebrado.py", broken_py),
+                ("ok.js", valid_js),
+            ]
+        )
+
+        error_types = {e.error_type for e in res.errors}
+        self.assertIn("FileTooLarge", error_types)
+        self.assertIn("SyntaxError", error_types)
+        # Mesmo com erro em 2 arquivos, regex em quebrado.py e análise de ok.js continuam funcionando!
+        found_rules = {f.rule_id for f in res.findings}
+        self.assertIn("CG-001", found_rules)
+        self.assertIn("CG-005", found_rules)
+
+    def test_min_severity_and_rule_toggle(self) -> None:
+        cfg = ScanConfig(min_severity=Severity.CRITICAL, disabled_rule_ids={"CG-005"})
+        scanner = CodeGuardScanner(config=cfg)
+        code = (
+            'API_KEY = "sk-1234567890abcdef"\n'  # High -> filtrado por min_severity=CRITICAL
+            "eval(user_code)\n"  # Critical -> desabilitado manualmente
+            'os.system("id")\n'  # Critical -> deve permanecer!
+        )
+        res = scanner.scan_snippet(code, language="python")
+        self.assertEqual([f.rule_id for f in res.findings], ["CG-006"])
+
+    def test_exporters_escape_html_and_produce_valid_json_sarif(self) -> None:
+        scanner = CodeGuardScanner()
+        res = scanner.scan_snippet('el.innerHTML = "<script>alert(1)</script>";', language="javascript")
+
+        json_out = json.loads(export_json(res))
+        self.assertEqual(json_out["summary"]["total_findings"], 1)
+
+        html_out = export_html(res)
+        # Garante que <script> literal do código analisado foi escapado no relatório HTML (RNF-04)
+        self.assertNotIn("<script>alert(1)</script>", html_out)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_out)
+
+        md_out = export_markdown(res)
+        self.assertIn("CG-007", md_out)
+
+        sarif_out = json.loads(export_sarif(res))
+        self.assertEqual(sarif_out["version"], "2.1.0")
+        self.assertEqual(len(sarif_out["runs"][0]["results"]), 1)
+
+    def test_optional_ai_assistant_local_mode(self) -> None:
+        scanner = CodeGuardScanner()
+        res = scanner.scan_snippet('API_KEY = "sk-1234567890abcdef"', language="python")
+        ai_resp = generate_ai_assistance(res.findings[0], allow_external_api=False)
+        self.assertIn("CG-001", ai_resp.explanation)
+        self.assertIn("os.environ", ai_resp.suggested_fix)
+
+    def test_extensibility_custom_yaml_rule_without_core_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            custom_yaml = Path(tmpdir) / "cg_900_custom.yaml"
+            custom_yaml.write_text(
+                "id: CG-900\n"
+                "name: Uso proibido de telnetlib\n"
+                "languages: [python]\n"
+                "severity: high\n"
+                "category: A02:2021 - Cryptographic Failures\n"
+                "cwe: CWE-319\n"
+                "engine: regex\n"
+                "pattern: '\\bimport\\s+telnetlib\\b'\n"
+                "description: Telnet transmite credenciais sem criptografia.\n"
+                "recommendation: Substitua Telnet por SSH (Paramiko).\n"
+                "bad_example: 'import telnetlib'\n"
+                "good_example: 'import paramiko'\n",
+                encoding="utf-8",
+            )
+            scanner = CodeGuardScanner(rules_dir=tmpdir)
+            res = scanner.scan_snippet("import telnetlib\n", language="python")
+            self.assertEqual([f.rule_id for f in res.findings], ["CG-900"])
+
+
+class TestBenchmarkAndSampleProjects(unittest.TestCase):
+    def test_all_sample_projects_match_ground_truth_and_safe_versions_have_zero_alerts(self) -> None:
+        scanner = CodeGuardScanner()
+        for project_name in ("flask_app", "express_app", "mixed_app"):
+            proj_dir = SAMPLES_DIR / project_name
+            vuln_res = scanner.scan_path(proj_dir / "vulnerable")
+            safe_res = scanner.scan_path(proj_dir / "safe")
+            gt_path = proj_dir / "ground_truth.json"
+
+            self.assertEqual(
+                len(safe_res.findings),
+                0,
+                f"Versão segura de {project_name} gerou alertas indevidos: {[f.to_dict() for f in safe_res.findings]}",
+            )
+
+            report = evaluate_against_ground_truth(vuln_res, gt_path, safe_result=safe_res)
+            self.assertEqual(
+                report.fn,
+                0,
+                f"Falsos negativos em {project_name}: {report.missed_expected}",
+            )
+            self.assertEqual(
+                report.fp,
+                0,
+                f"Falsos positivos inesperados em {project_name}: {report.unmatched_findings}",
+            )
+            self.assertGreaterEqual(report.precision, 0.95)
+            self.assertGreaterEqual(report.recall, 0.95)
+
+    def test_cli_commands_work_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            json_out = Path(tmpdir) / "out.json"
+            rc = cli_main(
+                [
+                    "scan",
+                    str(SAMPLES_DIR / "flask_app" / "vulnerable"),
+                    "--format",
+                    "json",
+                    "--output",
+                    str(json_out),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue(json_out.exists())
+            parsed = json.loads(json_out.read_text(encoding="utf-8"))
+            self.assertGreater(parsed["summary"]["total_findings"], 10)
+
+            rc_rules = cli_main(["rules"])
+            self.assertEqual(rc_rules, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,9 +1,11 @@
-<<<<<<< HEAD
 # 🛡️ CodeGuard — Apoio à Revisão de Código Seguro
 
 > *Um revisor de segurança leve, transparente e extensível, onde cada achado pode ser explicado por uma regra legível.*
 
 O **CodeGuard** analisa arquivos individuais, trechos colados, diretórios ou pacotes `.zip` em **Python**, **JavaScript/Node.js** e manifestos de dependências (`requirements.txt` / `package.json`), identificando padrões inseguros mapeados para o **OWASP Top 10 (2021)** e **CWE**, com descrição clara do problema, comparação entre código inseguro e seguro, e exportação de relatórios.
+
+[![CI](https://github.com/NathaBarbosa/CodeGuard/actions/workflows/ci.yml/badge.svg)](https://github.com/NathaBarbosa/CodeGuard/actions/workflows/ci.yml)
+[![Docker](https://img.shields.io/badge/Docker-ready-0db7c7)](https://github.com/NathaBarbosa/CodeGuard/pkgs/container/codeguard)
 
 ---
 
@@ -24,6 +26,12 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
+Para desenvolvimento (lint, testes de contrato e benchmark):
+
+```bash
+pip install -e ".[dev]"
+```
+
 *(Dica: a CLI e a suíte de testes também contam com fallbacks nativos em Python puro caso você queira testar imediatamente sem pacotes externos instalados.)*
 
 ### 2. Iniciar a Interface Web (Streamlit)
@@ -32,7 +40,7 @@ pip install -r requirements.txt
 python -m streamlit run codeguard/ui/app.py
 ```
 
-*(Usar `python -m streamlit` garante a execução no Windows mesmo quando a pasta `Scripts` do usuário não está no `PATH`. Você também pode usar o atalho `python -m codeguard.cli ui`.)*
+*(Usar `python -m streamlit` garante a execução no Windows mesmo quando a pasta `Scripts` do usuário não está no `PATH`. Você também pode usar o atalho `python -m codeguard.cli ui`.)
 
 Na interface você pode:
 1. Fazer upload de arquivos (`.py`, `.js`, `.ts`, `requirements.txt`, `package.json`) ou de um projeto `.zip`;
@@ -61,6 +69,33 @@ python -m codeguard.cli rules
 # Executar rodada de benchmark (VP, FP, FN, Precisão e Recall) sobre os projetos com gabarito
 python -m codeguard.cli benchmark
 ```
+
+### 4. Docker (backend)
+
+A imagem Docker empacota apenas o backend/CLI. Ela **não expõe portas nem inicia
+servidor HTTP**: o frontend é uma aplicação Python separada e cuida da rede.
+
+```bash
+# Construir a imagem
+docker build -t codeguard-backend .
+
+# Listar as 22 regras dentro do container
+docker run --rm codeguard-backend python -m codeguard rules
+
+# Analisar um diretório montado como somente leitura
+docker run --rm -v "$PWD/tests/samples:/scan:ro" codeguard-backend \
+  python -m codeguard scan /scan/flask_app/vulnerable
+```
+
+Com Docker Compose:
+
+```bash
+SCAN_DIR=./tests/samples docker compose run --rm codeguard \
+  python -m codeguard scan /scan
+```
+
+O container roda como usuário não-root (`appuser`). As regras YAML e o template
+Jinja2 são incluídos no pacote instalado via `pyproject.toml` (`package-data`).
 
 ---
 
@@ -91,10 +126,15 @@ tests/
   samples/            # 3 projetos (Flask, Express, Misto) com versão vulnerável, segura e gabarito
   test_rules.py       # Testes positivo + negativo para cada regra (CG-001 a CG-022)
   test_scanner_and_sec.py # Testes de integração, segurança da ferramenta, CLI e relatórios
+  test_contract_schemas.py # Contrato dos models contra agents/schemas/*.json
 docs/
   architecture_and_decisions.md
   benchmark_report.md
   demo_script.md
+agents/                 # Contrato para agentes (models, schemas, padroes, checklist)
+AGENTS.md               # Ponto de entrada para agentes
+Dockerfile              # Imagem multi-stage do backend (sem portas HTTP)
+.github/workflows/      # ci.yml (lint/test/benchmark/docker) e docker.yml (tags v*)
 ```
 
 ---
@@ -194,7 +234,93 @@ pytest -v
 1. **Nunca executa o código analisado:** toda inspeção utiliza apenas leitura textual e `ast.parse`, com proteções contra *Zip Slip* (Path Traversal em `.zip`), limite de tamanho por arquivo (1 MB) e escape HTML completo nos relatórios exportados.
 2. **Escopo da análise:** o CodeGuard não realiza análise interprocedural de fluxo de dados (*taint analysis*) nem substitui ferramentas SAST industriais ou revisão humana de arquitetura e regras de negócio.
 3. **IA generativa opcional e isolada:** desligada por padrão; quando acionada pelo usuário, atua exclusivamente explicando achados já confirmados pelas regras, nunca decidindo se há vulnerabilidade.
-=======
-# CodeGuard
- um revisor de segurança leve, transparente e extensível, onde cada achado pode ser explicado por uma regra legível.
->>>>>>> c938a1b98a6147d0102ea15b0c3d7050fa00c510
+
+---
+
+## 🛠️ Integração Contínua e Entrega
+
+Este projeto utiliza GitHub Actions para automação de testes, lint e build de imagem Docker.
+
+### Fluxo CI
+
+O workflow `.github/workflows/ci.yml` é acionado a cada push ou pull request no branch `main` e executa, em matriz Python **3.11 / 3.12 / 3.13**:
+
+1. **Lint** — `ruff check .` (erros de sintaxe, imports e nomes indefinidos)
+2. **Testes** — `pytest -q` (37 testes unitários, de integração e de contrato)
+3. **Benchmark** — `python -m codeguard.cli benchmark` (precisão/recall contra os projetos gabaritados)
+4. **Build Docker** — constrói a imagem e, em push para `main`, publica no GitHub Container Registry (GHCR) nas tags `latest` e `${{ github.sha }}`
+
+O workflow `.github/workflows/docker.yml` faz build/push manual (`workflow_dispatch`) ou em tags `v*`.
+
+### Badges
+
+Os badges de CI e Docker estão no topo deste README e apontam para:
+
+- Actions: `https://github.com/NathaBarbosa/CodeGuard/actions/workflows/ci.yml`
+- Imagem: `https://github.com/NathaBarbosa/CodeGuard/pkgs/container/codeguard`
+
+### Execução Local
+
+Para rodar os mesmos comandos localmente antes de fazer push:
+
+```bash
+# Lint
+ruff check .
+
+# Testes
+pytest -q
+
+# Benchmark
+python -m codeguard.cli benchmark
+```
+
+---
+
+## 📋 Critérios de Aceite Globais
+
+- ☐ Todas as funcionalidades Must implementadas e demonstráveis
+- ☐ Cada regra ativa tem descrição, recomendação, severidade e categoria
+- ☐ Cada regra tem teste com caso que dispara e caso que não dispara
+- ☐ Projeto vulnerável de demonstração gera os achados esperados
+- ☐ Versão corrigida do mesmo projeto não gera alertas indevidos
+- ☐ A ferramenta nunca executa o código analisado
+- ☐ Limitações da ferramenta estão declaradas na interface e na documentação
+
+---
+
+## 📚 Rastreabilidade com o enunciado
+
+| Exigência do enunciado | Funcionalidades que atendem |
+| :---- | :---- |
+| Leitura ou upload de código | RF-01, RF-02, RF-03 |
+| Identificação de padrões inseguros por regras simples | RF-07, RF-12 |
+| Exibição dos achados | RF-18, RF-19, RF-20 |
+| Descrição do problema | RF-24 |
+| Recomendação de correção | RF-25, RF-26 |
+| Associar achado a categorias de risco | RF-14 |
+| Registrar e exibir achados | RF-10, RF-18, RF-28 |
+| Ferramenta simples, explicável, baseada em regras claras | RF-13, RNF-01, RNF-02 |
+| Mobilizar ao menos duas disciplinas do módulo | RF-12 e RF-14 (Código Seguro e Web/Móveis), RNF-04 (Secure SDLC) |
+
+---
+
+## 🔄 Registro de decisões
+
+| Ponto | Decisão | Motivo | Data | Quem decidiu |
+| :--- | :---- | :---- | :---- | :---- |
+| 8.1 Linguagens | Python + JavaScript | Cobre backend e web, mostra extensibilidade sem duplicar esforço | | |
+| 8.2 Tamanho do catálogo | 22 regras (CG-001 a CG-022) | Cobertura integral do OWASP Top 10 mantendo testes positivos/negativos para 100% das regras | | |
+| 8.3 Regras por texto/estrutura | Híbrido: Regex para padrões gerais + AST para Python estruturais | Detecta falhas impossíveis por busca textual simples (rotas sem proteção, IDOR, upload sem sanitização) | | |
+| 8.4 Interface | Interface Web como principal + CLI completa | Web facilita uso didático e demonstração visual; CLI viabiliza automação local, testes e benchmark reprodutível | | |
+| 8.5 Histórico de análises | Sem persistência de código analisado em banco de dados | Preserva privacidade por padrão e mantém a ferramenta leve e sem necessidade de cadastro | | |
+| 8.6 IA generativa | Módulo opcional, desligado por padrão, restrito à explicação e sugestão revisível | Respeita rigorosamente o princípio de ferramenta explicável baseada em regras; inclui modo tutor local offline sem envio externo de dados | | |
+| 8.7 Severidade | Fixa por regra (critical, high, medium, low) com pesos transparentes | Previsível, auditável e fácil de justificar tecnicamente durante revisões | | |
+| 8.8 Medição de qualidade | Benchmark automatizado com 3 projetos vulneráveis + gabarito JSON + versões corrigidas | Permite reportar Precisão, Recall e F1-Score de forma científica e comprovar zero alertas nas versões corrigidas | | |
+
+---
+
+## 📦 Licença
+
+Este projeto está licenciado sob a licença MIT. Veja o arquivo `LICENSE` para mais detalhes.
+
+---

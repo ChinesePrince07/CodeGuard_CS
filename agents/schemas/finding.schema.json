@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeguard.local/schemas/finding.schema.json",
+  "title": "Finding",
+  "description": "Contrato estavel de Finding.to_dict(). Alterar codeguard/core/models.py sem atualizar este schema quebra tests/test_contract_schemas.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "rule_id",
+    "rule_name",
+    "severity",
+    "severity_pt",
+    "category",
+    "cwe",
+    "file_path",
+    "line",
+    "column",
+    "snippet",
+    "context_before",
+    "context_after",
+    "description",
+    "recommendation",
+    "bad_example",
+    "good_example",
+    "references",
+    "engine",
+    "language",
+    "ai_explanation",
+    "ai_fix_suggestion"
+  ],
+  "properties": {
+    "rule_id": {
+      "type": "string",
+      "pattern": "^CG-[0-9]{3}$"
+    },
+    "rule_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "severity": {
+      "type": "string",
+      "enum": [ "critical", "high", "medium", "low" ]
+    },
+    "severity_pt": {
+      "type": "string",
+      "enum": [ "Critica", "Alta", "Media", "Baixa", "Crítica", "Média" ]
+    },
+    "category": {
+      "type": "string",
+      "minLength": 1
+    },
+    "cwe": {
+      "type": "string",
+      "pattern": "^CWE-[0-9]+$"
+    },
+    "file_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "line": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "column": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "snippet": {
+      "type": "string"
+    },
+    "context_before": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "context_after": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "description": {
+      "type": "string"
+    },
+    "recommendation": {
+      "type": "string"
+    },
+    "bad_example": {
+      "type": "string"
+    },
+    "good_example": {
+      "type": "string"
+    },
+    "references": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "engine": {
+      "type": "string",
+      "enum": [ "regex", "ast", "hybrid" ]
+    },
+    "language": {
+      "type": "string"
+    },
+    "ai_explanation": {
+      "type": [ "string", "null" ]
+    },
+    "ai_fix_suggestion": {
+      "type": [ "string", "null" ]
+    }
+  }
+}

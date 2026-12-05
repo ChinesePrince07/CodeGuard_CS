@@ -1,0 +1,20 @@
+{
+  "project_name": "Mini-Aplicação Express/Node.js Vulnerável",
+  "expected_findings": [
+    {"file": "server.js", "line": 9, "rule_id": "CG-012", "description": "CORS aberto (*)"},
+    {"file": "server.js", "line": 11, "rule_id": "CG-001", "description": "CLIENT_SECRET hardcoded"},
+    {"file": "server.js", "line": 12, "rule_id": "CG-010", "description": "TLS rejectUnauthorized: false"},
+    {"file": "server.js", "line": 16, "rule_id": "CG-019", "description": "Log de password no console.log"},
+    {"file": "server.js", "line": 17, "rule_id": "CG-002", "description": "Comparacao direta de senha hardcoded"},
+    {"file": "server.js", "line": 18, "rule_id": "CG-003", "description": "Hash SHA-1 fraco"},
+    {"file": "server.js", "line": 19, "rule_id": "CG-011", "description": "Math.random() para sessionToken"},
+    {"file": "server.js", "line": 20, "rule_id": "CG-016", "description": "res.cookie sem opcoes HttpOnly/Secure"},
+    {"file": "server.js", "line": 23, "rule_id": "CG-004", "description": "SQL montado com template string"},
+    {"file": "server.js", "line": 25, "rule_id": "CG-015", "description": "res.redirect direto com req.query.next"},
+    {"file": "server.js", "line": 30, "rule_id": "CG-017", "description": "jwt.decode sem verificar assinatura"},
+    {"file": "server.js", "line": 31, "rule_id": "CG-005", "description": "eval em req.query.formula"},
+    {"file": "server.js", "line": 32, "rule_id": "CG-006", "description": "child_process.exec inseguro"},
+    {"file": "server.js", "line": 33, "rule_id": "CG-007", "description": "document.write vulneravel a XSS"},
+    {"file": "server.js", "line": 36, "rule_id": "CG-018", "description": "err.stack exposto ao cliente"}
+  ]
+}

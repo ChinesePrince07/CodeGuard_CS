@@ -1,0 +1,22 @@
+{
+  "project_name": "Mini-Aplicação Flask Vulnerável",
+  "expected_findings": [
+    {"file": "app.py", "line": 12, "rule_id": "CG-012", "description": "CORS aberto globalmente"},
+    {"file": "app.py", "line": 13, "rule_id": "CG-021", "description": "CSRF desabilitado"},
+    {"file": "app.py", "line": 15, "rule_id": "CG-001", "description": "API_KEY hardcoded"},
+    {"file": "app.py", "line": 19, "rule_id": "CG-013", "description": "Rota buscar_usuario sem autenticacao"},
+    {"file": "app.py", "line": 20, "rule_id": "CG-015", "description": "Uso direto de request.args sem validacao"},
+    {"file": "app.py", "line": 23, "rule_id": "CG-004", "description": "SQL montado com f-string"},
+    {"file": "app.py", "line": 24, "rule_id": "CG-007", "description": "XSS em render_template_string"},
+    {"file": "app.py", "line": 30, "rule_id": "CG-014", "description": "IDOR em Invoice.query.get(invoice_id)"},
+    {"file": "app.py", "line": 38, "rule_id": "CG-020", "description": "Upload sem validacao de extensao/nome"},
+    {"file": "app.py", "line": 43, "rule_id": "CG-019", "description": "Log de senha em print"},
+    {"file": "app.py", "line": 44, "rule_id": "CG-003", "description": "Hash MD5 fraco"},
+    {"file": "app.py", "line": 45, "rule_id": "CG-011", "description": "Token gerado com random.randint"},
+    {"file": "app.py", "line": 46, "rule_id": "CG-009", "description": "Desserializacao insegura com pickle.loads"},
+    {"file": "app.py", "line": 47, "rule_id": "CG-006", "description": "Execucao de comando com os.system"},
+    {"file": "app.py", "line": 49, "rule_id": "CG-016", "description": "Cookie sem Secure e HttpOnly"},
+    {"file": "app.py", "line": 58, "rule_id": "CG-018", "description": "Excecao e traceback expostos na resposta"},
+    {"file": "app.py", "line": 62, "rule_id": "CG-008", "description": "Flask debug=True"}
+  ]
+}

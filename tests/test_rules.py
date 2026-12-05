@@ -1,0 +1,264 @@
+"""
+Testes unitários do catálogo de regras (RNF-07, Seção 7, Seção 12):
+- Valida metadados obrigatórios (RF-13, RF-14, RF-24..26) de todas as regras.
+- Garante um caso POSITIVO (deve disparar) e um caso NEGATIVO (não deve disparar)
+  para cada regra de CG-001 a CG-022.
+"""
+
+from __future__ import annotations
+
+import unittest
+
+from codeguard.core.models import ScanConfig
+from codeguard.core.rule_loader import load_rules
+from codeguard.core.scanner import CodeGuardScanner
+
+
+class TestCatalogMetadata(unittest.TestCase):
+    def test_catalog_has_all_22_rules_with_complete_metadata(self) -> None:
+        rules = load_rules()
+        rule_ids = [r.id for r in rules]
+        expected_ids = [f"CG-{i:03d}" for i in range(1, 23)]
+        self.assertEqual(rule_ids, expected_ids)
+
+        for r in rules:
+            self.assertTrue(r.name, f"Nome vazio em {r.id}")
+            self.assertTrue(r.description, f"Descrição vazia em {r.id}")
+            self.assertTrue(r.recommendation, f"Recomendação vazia em {r.id}")
+            self.assertTrue(r.bad_example, f"bad_example vazio em {r.id}")
+            self.assertTrue(r.good_example, f"good_example vazio em {r.id}")
+            self.assertTrue(r.category.startswith("A0"), f"Categoria OWASP inválida em {r.id}")
+            self.assertTrue(r.cwe.startswith("CWE-"), f"CWE inválido em {r.id}")
+            self.assertGreaterEqual(len(r.references), 1, f"Sem referências em {r.id}")
+
+
+class TestEveryRulePositiveAndNegative(unittest.TestCase):
+    def _scan_only_rule(self, rule_id: str, code: str, language: str, filename: str) -> list[str]:
+        cfg = ScanConfig(enabled_rule_ids={rule_id})
+        scanner = CodeGuardScanner(config=cfg)
+        res = scanner.scan_snippet(code, language=language, virtual_filename=filename)
+        return [f.rule_id for f in res.findings]
+
+    def _assert_rule_behavior(
+        self,
+        rule_id: str,
+        vulnerable_code: str,
+        safe_code: str,
+        language: str = "python",
+        filename: str = "sample.py",
+    ) -> None:
+        pos = self._scan_only_rule(rule_id, vulnerable_code, language, filename)
+        self.assertIn(rule_id, pos, f"Regra {rule_id} deveria disparar no caso vulnerável.")
+
+        neg = self._scan_only_rule(rule_id, safe_code, language, filename)
+        self.assertNotIn(rule_id, neg, f"Regra {rule_id} NÃO deveria disparar no caso seguro.")
+
+    def test_cg_001_hardcoded_secret(self) -> None:
+        self._assert_rule_behavior(
+            "CG-001",
+            'API_KEY = "sk-1234567890abcdef"',
+            'API_KEY = os.environ["API_KEY"]',
+        )
+
+    def test_cg_002_plaintext_password(self) -> None:
+        self._assert_rule_behavior(
+            "CG-002",
+            'if password == "supersecret123":\n    pass',
+            "if bcrypt.checkpw(password.encode(), user.password_hash):\n    pass",
+        )
+
+    def test_cg_003_weak_hash(self) -> None:
+        self._assert_rule_behavior(
+            "CG-003",
+            "digest = hashlib.md5(senha.encode()).hexdigest()",
+            "digest = bcrypt.hashpw(senha.encode(), bcrypt.gensalt())",
+        )
+
+    def test_cg_004_sql_injection(self) -> None:
+        self._assert_rule_behavior(
+            "CG-004",
+            'cursor.execute(f"SELECT * FROM users WHERE email = \'{email}\'")',
+            'cursor.execute("SELECT * FROM users WHERE email = ?", (email,))',
+        )
+
+    def test_cg_005_eval_exec(self) -> None:
+        self._assert_rule_behavior(
+            "CG-005",
+            "valor = eval(entrada_usuario)",
+            "valor = ast.literal_eval(entrada_usuario)",
+        )
+
+    def test_cg_006_command_injection(self) -> None:
+        self._assert_rule_behavior(
+            "CG-006",
+            'subprocess.run(f"ls {pasta}", shell=True)',
+            'subprocess.run(["ls", pasta], check=True)',
+        )
+
+    def test_cg_007_xss_rendering(self) -> None:
+        self._assert_rule_behavior(
+            "CG-007",
+            "container.innerHTML = comentarioUsuario;",
+            "container.textContent = comentarioUsuario;",
+            language="javascript",
+            filename="view.js",
+        )
+
+    def test_cg_008_debug_enabled(self) -> None:
+        self._assert_rule_behavior(
+            "CG-008",
+            'app.run(host="0.0.0.0", debug=True)',
+            'app.run(host="127.0.0.1", debug=False)',
+        )
+
+    def test_cg_009_unsafe_deserialization(self) -> None:
+        self._assert_rule_behavior(
+            "CG-009",
+            "dados = yaml.load(conteudo_externo)",
+            "dados = yaml.safe_load(conteudo_externo)",
+        )
+
+    def test_cg_010_tls_disabled(self) -> None:
+        self._assert_rule_behavior(
+            "CG-010",
+            'requests.get("https://exemplo.com", verify=False)',
+            'requests.get("https://exemplo.com", verify=True)',
+        )
+
+    def test_cg_011_insecure_random(self) -> None:
+        self._assert_rule_behavior(
+            "CG-011",
+            "reset_token = str(random.randint(1000, 9999))",
+            "reset_token = secrets.token_urlsafe(32)",
+        )
+
+    def test_cg_012_open_cors(self) -> None:
+        self._assert_rule_behavior(
+            "CG-012",
+            'app.use(cors({ origin: "*" }));',
+            'app.use(cors({ origin: ["https://meudominio.com"] }));',
+            language="javascript",
+            filename="server.js",
+        )
+
+    def test_cg_013_unprotected_route_ast(self) -> None:
+        vuln = (
+            '@app.route("/admin/painel")\n'
+            "def painel_admin():\n"
+            '    return "dados restritos"\n'
+        )
+        safe = (
+            '@app.route("/admin/painel")\n'
+            "@login_required\n"
+            "def painel_admin():\n"
+            '    return "dados restritos"\n'
+        )
+        self._assert_rule_behavior("CG-013", vuln, safe)
+
+    def test_cg_014_idor_route_ast(self) -> None:
+        vuln = (
+            '@app.route("/pedidos/<int:order_id>")\n'
+            "@login_required\n"
+            "def ver_pedido(order_id):\n"
+            "    pedido = Order.query.get(order_id)\n"
+            "    return pedido.to_dict()\n"
+        )
+        safe = (
+            '@app.route("/pedidos/<int:order_id>")\n'
+            "@login_required\n"
+            "def ver_pedido(order_id):\n"
+            "    pedido = Order.query.get_or_404(order_id)\n"
+            "    if pedido.owner_id != current_user.id:\n"
+            "        abort(403)\n"
+            "    return pedido.to_dict()\n"
+        )
+        self._assert_rule_behavior("CG-014", vuln, safe)
+
+    def test_cg_015_unvalidated_input(self) -> None:
+        vuln = (
+            "def processar():\n"
+            '    limite = request.args["limite"]\n'
+            "    return buscar(limite)\n"
+        )
+        safe = (
+            "def processar():\n"
+            '    limite = int(request.args.get("limite", "10"))\n'
+            "    return buscar(limite)\n"
+        )
+        self._assert_rule_behavior("CG-015", vuln, safe)
+
+    def test_cg_016_insecure_cookie(self) -> None:
+        self._assert_rule_behavior(
+            "CG-016",
+            'resp.set_cookie("sid", token)',
+            'resp.set_cookie("sid", token, httponly=True, secure=True, samesite="Lax")',
+        )
+
+    def test_cg_017_insecure_jwt(self) -> None:
+        self._assert_rule_behavior(
+            "CG-017",
+            'claims = jwt.decode(token, options={"verify_signature": False})',
+            'claims = jwt.decode(token, SECRET_KEY, algorithms=["HS256"])',
+        )
+
+    def test_cg_018_exposed_exception(self) -> None:
+        vuln = (
+            "def endpoint():\n"
+            "    try:\n"
+            "        acao()\n"
+            "    except Exception as e:\n"
+            "        return str(e)\n"
+        )
+        safe = (
+            "def endpoint():\n"
+            "    try:\n"
+            "        acao()\n"
+            "    except Exception:\n"
+            '        return {"erro": "Falha interna"}\n'
+        )
+        self._assert_rule_behavior("CG-018", vuln, safe)
+
+    def test_cg_019_sensitive_log(self) -> None:
+        self._assert_rule_behavior(
+            "CG-019",
+            'logger.info(f"Autenticando usuario com password={password}")',
+            'logger.info("Autenticando usuario id=%s", user_id)',
+        )
+
+    def test_cg_020_unvalidated_upload_ast(self) -> None:
+        vuln = (
+            '@app.post("/upload")\n'
+            "def enviar():\n"
+            '    f = request.files["arquivo"]\n'
+            '    f.save("/uploads/" + f.filename)\n'
+        )
+        safe = (
+            '@app.post("/upload")\n'
+            "def enviar():\n"
+            '    f = request.files["arquivo"]\n'
+            "    if not allowed_file(f.filename):\n"
+            "        abort(400)\n"
+            "    nome = secure_filename(f.filename)\n"
+            '    f.save("/uploads/" + nome)\n'
+        )
+        self._assert_rule_behavior("CG-020", vuln, safe)
+
+    def test_cg_021_missing_csrf(self) -> None:
+        self._assert_rule_behavior(
+            "CG-021",
+            'app.config["WTF_CSRF_ENABLED"] = False',
+            'app.config["WTF_CSRF_ENABLED"] = True',
+        )
+
+    def test_cg_022_unpinned_dependency(self) -> None:
+        self._assert_rule_behavior(
+            "CG-022",
+            "pyyaml==5.3\nrequests>=2.0",
+            "PyYAML==6.0.2\nrequests==2.32.3",
+            language="config",
+            filename="requirements.txt",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

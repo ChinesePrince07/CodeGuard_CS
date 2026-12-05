@@ -1,0 +1,12 @@
+{
+  "project_name": "Projeto Misto (Python + JS + Dependencias)",
+  "expected_findings": [
+    {"file": "worker.py", "line": 7, "rule_id": "CG-009", "description": "yaml.load sem SafeLoader"},
+    {"file": "worker.py", "line": 8, "rule_id": "CG-017", "description": "JWT com verify_signature False"},
+    {"file": "worker.py", "line": 9, "rule_id": "CG-010", "description": "requests.get com verify=False"},
+    {"file": "worker.py", "line": 10, "rule_id": "CG-005", "description": "Uso de eval"},
+    {"file": "widget.js", "line": 2, "rule_id": "CG-007", "description": "Atribuicao direta em innerHTML"},
+    {"file": "requirements.txt", "line": 1, "rule_id": "CG-022", "description": "pyyaml==5.3 vulneravel"},
+    {"file": "requirements.txt", "line": 2, "rule_id": "CG-022", "description": "requests sem versao fixada"}
+  ]
+}

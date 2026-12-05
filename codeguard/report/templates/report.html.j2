@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Relatório de Segurança - CodeGuard</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --critical: #dc2626;
+      --high: #ea580c;
+      --medium: #ca8a04;
+      --low: #2563eb;
+      --ok: #16a34a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 2rem 1rem;
+      line-height: 1.5;
+    }
+    .container { max-width: 1080px; margin: 0 auto; }
+    header {
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 1.75rem 2rem;
+      border-radius: 12px;
+      margin-bottom: 1.5rem;
+    }
+    header h1 { margin: 0 0 0.35rem 0; font-size: 1.65rem; }
+    header p { margin: 0; color: #cbd5e1; font-size: 0.95rem; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+    .metric-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.1rem 1.25rem;
+    }
+    .metric-card .label { font-size: 0.82rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .metric-card .value { font-size: 1.8rem; font-weight: 700; margin-top: 0.2rem; }
+    .badge {
+      display: inline-block;
+      padding: 0.2rem 0.65rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: #fff;
+      text-transform: uppercase;
+    }
+    .sev-critical { background: var(--critical); }
+    .sev-high { background: var(--high); }
+    .sev-medium { background: var(--medium); }
+    .sev-low { background: var(--low); }
+    .section-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+    .section-card h2 { margin-top: 0; font-size: 1.2rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+    th, td { text-align: left; padding: 0.65rem 0.75rem; border-bottom: 1px solid var(--border); }
+    th { background: #f1f5f9; font-weight: 600; }
+    .finding {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem;
+      margin-bottom: 1rem;
+      background: #fff;
+    }
+    .finding-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.6rem;
+      margin-bottom: 0.75rem;
+    }
+    .finding-loc { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.88rem; color: var(--muted); }
+    pre {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 0.85rem 1rem;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 0.86rem;
+      margin: 0.5rem 0;
+    }
+    .examples {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 1rem;
+      margin-top: 0.75rem;
+    }
+    .notice {
+      background: #eff6ff;
+      border-left: 4px solid #2563eb;
+      padding: 1rem 1.25rem;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      color: #1e3a8a;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>CodeGuard — Relatório de Revisão de Código Seguro</h1>
+      <p>Gerado em {{ generated_at }} • Arquivos analisados: {{ summary.scanned_files_count }} • Tempo: {{ summary.duration_ms }} ms</p>
+    </header>
+
+    <div class="grid">
+      <div class="metric-card">
+        <div class="label">Score de Risco</div>
+        <div class="value">{{ summary.risk_score }}/100</div>
+        <div style="font-size:0.85rem;color:var(--muted);">{{ summary.risk_level }}</div>
+      </div>
+      <div class="metric-card">
+        <div class="label">Total de Achados</div>
+        <div class="value">{{ summary.total_findings }}</div>
+        <div style="font-size:0.85rem;color:var(--muted);">Ignorados: {{ summary.total_ignored }}</div>
+      </div>
+      <div class="metric-card">
+        <div class="label">Crítica / Alta</div>
+        <div class="value" style="color:var(--critical);">{{ summary.by_severity.critical }} / {{ summary.by_severity.high }}</div>
+      </div>
+      <div class="metric-card">
+        <div class="label">Média / Baixa</div>
+        <div class="value" style="color:var(--medium);">{{ summary.by_severity.medium }} / {{ summary.by_severity.low }}</div>
+      </div>
+    </div>
+
+    {% if summary.by_category %}
+    <div class="section-card">
+      <h2>Resumo por Categoria OWASP Top 10</h2>
+      <table>
+        <thead>
+          <tr><th>Categoria</th><th>Quantidade</th></tr>
+        </thead>
+        <tbody>
+          {% for cat, qty in summary.by_category.items() %}
+          <tr><td>{{ cat }}</td><td><strong>{{ qty }}</strong></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    <div class="section-card">
+      <h2>Detalhamento dos Achados ({{ findings|length }})</h2>
+      {% if not findings %}
+      <p style="color:var(--ok);font-weight:600;">Nenhum padrão inseguro conhecido pelas regras ativas foi encontrado nos arquivos analisados.</p>
+      {% endif %}
+
+      {% for f in findings %}
+      <div class="finding">
+        <div class="finding-header">
+          <span class="badge sev-{{ f.severity }}">{{ f.severity_pt }}</span>
+          <strong>{{ f.rule_id }} — {{ f.rule_name }}</strong>
+          <span class="finding-loc">{{ f.file_path }}:{{ f.line }}</span>
+          <span class="finding-loc">({{ f.category }} • {{ f.cwe }})</span>
+        </div>
+        <p><strong>Problema:</strong> {{ f.description }}</p>
+        <div><strong>Trecho identificado (linha {{ f.line }}):</strong></div>
+        <pre><code>{{ f.snippet }}</code></pre>
+        <p><strong>Recomendação de correção:</strong> {{ f.recommendation }}</p>
+        {% if f.bad_example or f.good_example %}
+        <div class="examples">
+          <div>
+            <strong>Exemplo inseguro:</strong>
+            <pre><code>{{ f.bad_example }}</code></pre>
+          </div>
+          <div>
+            <strong>Exemplo seguro:</strong>
+            <pre><code>{{ f.good_example }}</code></pre>
+          </div>
+        </div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+
+    {% if ignored_findings %}
+    <div class="section-card">
+      <h2>Achados Suprimidos por codeguard:ignore ({{ ignored_findings|length }})</h2>
+      <table>
+        <thead>
+          <tr><th>Regra</th><th>Arquivo:Linha</th><th>Diretiva</th><th>Trecho</th></tr>
+        </thead>
+        <tbody>
+          {% for ig in ignored_findings %}
+          <tr>
+            <td>{{ ig.rule_id }}</td>
+            <td>{{ ig.file_path }}:{{ ig.line }}</td>
+            <td>{{ ig.reason }}</td>
+            <td><code>{{ ig.snippet }}</code></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    <div class="notice">
+      <strong>Nota de transparência e limitações (RNF-09):</strong> {{ limitations_notice }}
+    </div>
+  </div>
+</body>
+</html>
