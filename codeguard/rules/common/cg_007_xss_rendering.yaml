@@ -7,7 +7,7 @@ cwe: CWE-79
 phase: MVP
 engine: regex
 patterns:
-  - '\.innerHTML\s*\+?=\s*(?!["'']\s*["''])'
+  - '\.innerHTML\s*\+?=(?!=)(?!\s*(?:""|'''')\s*(?:;|$))'
   - '\bdocument\.write(?:ln)?\s*\('
   - '\bdangerouslySetInnerHTML\b'
   - '\{\{[^}]*\|\s*safe\b[^}]*\}\}'

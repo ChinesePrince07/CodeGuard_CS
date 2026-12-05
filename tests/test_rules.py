@@ -134,6 +134,14 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
             filename="view.js",
         )
 
+    def test_cg_007_innerhtml_empty_string_and_comparison_do_not_alert(self) -> None:
+        for safe in ('el.innerHTML = "";', "el.innerHTML = '';", "if (el.innerHTML == x) {}", "if (el.innerHTML === x) {}"):
+            self.assertNotIn("CG-007", self._scan_only_rule("CG-007", safe, "javascript", "a.js"), safe)
+
+    def test_cg_007_innerhtml_assignments_with_data_alert(self) -> None:
+        for vuln in ("el.innerHTML = x;", "el.innerHTML += x;", 'el.innerHTML = "" + x;'):
+            self.assertIn("CG-007", self._scan_only_rule("CG-007", vuln, "javascript", "a.js"), vuln)
+
     def test_cg_008_debug_enabled(self) -> None:
         self._assert_rule_behavior(
             "CG-008",
