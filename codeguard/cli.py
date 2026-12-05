@@ -130,6 +130,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(Path(__file__).resolve().parent.parent / "tests" / "samples"),
         help="Diretório raiz contendo os projetos de teste com ground_truth.json",
     )
+    bench_p.add_argument(
+        "--min-precision",
+        type=float,
+        default=1.0,
+        help="Precisão mínima aceitável (padrão: 1.0). Retorna 1 se ficar abaixo.",
+    )
+    bench_p.add_argument(
+        "--min-recall",
+        type=float,
+        default=1.0,
+        help="Recall mínimo aceitável (padrão: 1.0). Retorna 1 se ficar abaixo.",
+    )
     bench_p.add_argument("-o", "--output", help="Arquivo Markdown opcional para gravar o relatório")
 
     # Subcomando: ui
@@ -243,13 +255,19 @@ def _run_benchmark(args: argparse.Namespace) -> int:
     sections.insert(2, summary_md)
     full_md = "\n".join(sections)
 
+    quality_ok = (
+        precision >= args.min_precision
+        and recall >= args.min_recall
+        and total_safe_alerts == 0
+    )
+
     if args.output:
         out_path = Path(args.output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(full_md, encoding="utf-8")
         print(f"Relatório de benchmark salvo em: {out_path}")
     print(full_md)
-    return 0
+    return 0 if quality_ok else 1
 
 
 def main(argv: Optional[list[str]] = None) -> int:

@@ -36,7 +36,7 @@ jobs:
         run: pytest -q
 
       - name: Run benchmark (quality gate)
-        run: python -m codeguard.cli benchmark
+        run: python -m codeguard.cli benchmark --min-precision 1.0 --min-recall 1.0
 
   build-docker:
     needs: lint-test

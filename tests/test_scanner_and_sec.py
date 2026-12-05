@@ -267,6 +267,14 @@ class TestBenchmarkAndSampleProjects(unittest.TestCase):
             rc_ok = cli_main(["scan", str(limpo)])
             self.assertEqual(rc_ok, 0, "arquivo limpo sem --fail-on-findings deve retornar 0")
 
+    def test_benchmark_min_precision_quality_gate(self) -> None:
+        """--min-precision acima da precisao atual (1.0) deve fazer o benchmark retornar 1."""
+        rc = cli_main(["benchmark", "--min-precision", "1.1"])
+        self.assertEqual(rc, 1, "precisao abaixo do minimo deve retornar 1")
+
+        rc_ok = cli_main(["benchmark", "--min-precision", "1.0"])
+        self.assertEqual(rc_ok, 0, "precisao igual ao minimo (padrao) deve retornar 0")
+
 
 if __name__ == "__main__":
     unittest.main()
