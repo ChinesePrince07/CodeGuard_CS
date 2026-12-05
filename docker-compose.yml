@@ -1,13 +1,10 @@
-﻿services:
+services:
   codeguard:
     build: .
     image: codeguard-backend:latest
     volumes:
       - ${SCAN_DIR:-./tests/samples}:/scan:ro
       - ${REPORTS_DIR:-./reports_out}:/app/reports_out
-    environment:
-      - SCAN_DIR=/scan
-      - REPORTS_DIR=/app/reports_out
     # Backend has no HTTP server and no published ports. The frontend is a
     # separate application. Override "command" to run a scan, e.g.:
     #   docker compose run --rm codeguard python -m codeguard scan /scan
