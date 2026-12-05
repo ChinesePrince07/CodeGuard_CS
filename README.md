@@ -246,8 +246,8 @@ Este projeto utiliza GitHub Actions para automação de testes, lint e build de 
 O workflow `.github/workflows/ci.yml` é acionado a cada push ou pull request no branch `main` e executa, em matriz Python **3.11 / 3.12 / 3.13**:
 
 1. **Lint** — `ruff check .` (erros de sintaxe, imports e nomes indefinidos)
-2. **Testes** — `pytest -q` (37 testes unitários, de integração e de contrato)
-3. **Benchmark** — `python -m codeguard.cli benchmark` (precisão/recall contra os projetos gabaritados)
+2. **Testes** — `pytest -q` (78 testes unitários, de integração e de contrato)
+3. **Benchmark** — `python -m codeguard.cli benchmark --min-precision 1.0 --min-recall 1.0` (quality gate: falha se precisão/recall caírem ou houver alerta nas versões seguras; precisão/recall contra os projetos gabaritados)
 4. **Build Docker** — constrói a imagem e, em push para `main`, publica no GitHub Container Registry (GHCR) nas tags `latest` e `${{ github.sha }}`
 
 O workflow `.github/workflows/docker.yml` faz build/push manual (`workflow_dispatch`) ou em tags `v*`.
