@@ -14,7 +14,6 @@ from typing import Optional
 
 from codeguard.core.ast_engine import apply_ast_rules
 from codeguard.core.models import (
-    Finding,
     Rule,
     ScanConfig,
     ScanError,
@@ -176,16 +175,6 @@ class CodeGuardScanner:
             result.findings.extend(ast_findings)
             result.ignored_findings.extend(ast_ignored)
             result.errors.extend(ast_errors)
-
-        # Deduplicação por (arquivo, linha, rule_id)
-        deduped: list[Finding] = []
-        seen_keys: set[tuple[str, int, str]] = set()
-        for finding in result.findings:
-            key = (finding.file_path, finding.line, finding.rule_id)
-            if key not in seen_keys:
-                seen_keys.add(key)
-                deduped.append(finding)
-        result.findings = deduped
 
     def scan_snippet(
         self,

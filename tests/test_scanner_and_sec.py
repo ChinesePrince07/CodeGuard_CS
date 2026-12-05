@@ -179,6 +179,18 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
             self.assertEqual(len(res.scanned_files), 1, "apenas z.py deve ser considerado analisado")
             self.assertTrue(any("png" in s["file"] for s in res.skipped_files))
 
+    def test_homonym_files_keep_all_findings(self) -> None:
+        """Dois arquivos com mesmo nome (app.py) geram dois achados, nao um (Item 9)."""
+        scanner = CodeGuardScanner()
+        res = scanner.scan_uploaded_files(
+            [
+                ("app.py", b"eval(user_input_a)\n"),
+                ("app.py", b"eval(user_input_b)\n"),
+            ]
+        )
+        cg005 = [f for f in res.findings if f.rule_id == "CG-005"]
+        self.assertEqual(len(cg005), 2, "arquivos homonimos devem gerar achados separados")
+
     def test_oversized_file_limit_and_syntax_error_resilience(self) -> None:
         cfg = ScanConfig(max_file_size_bytes=200)
         scanner = CodeGuardScanner(config=cfg)
