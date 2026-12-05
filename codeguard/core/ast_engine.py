@@ -7,6 +7,7 @@ from typing import Callable, Optional
 
 from codeguard.core.models import Finding, IgnoredFinding, Rule, ScanError
 from codeguard.core.regex_engine import check_suppression, extract_context
+from codeguard.core.source_utils import line_comment, mask_comments
 
 ROUTE_HTTP_METHODS = {"route", "get", "post", "put", "delete", "patch"}
 
@@ -621,6 +622,8 @@ def apply_ast_rules(
         return findings, ignored, errors
 
     lines = content.splitlines()
+    masked_text, comment_texts = mask_comments(content, "python")
+    masked_lines = masked_text.splitlines()
 
     for rule in ast_rules:
         checker = AST_CHECK_REGISTRY.get(rule.ast_check or "")
@@ -630,9 +633,13 @@ def apply_ast_rules(
         hits = checker(tree, lines)
         for line_num, col_num, custom_snippet in hits:
             raw_line = lines[line_num - 1] if 1 <= line_num <= len(lines) else ""
-            # Também checa comentário de supressão na linha imediatamente acima (útil em decoradores de rota)
-            prev_line = lines[line_num - 2] if line_num >= 2 and line_num - 2 < len(lines) else ""
-            suppression_reason = check_suppression(raw_line, rule.id) or check_suppression(prev_line, rule.id)
+            # Supressão só vale em comentário real: na própria linha ou em linha anterior que seja
+            # SOMENTE comentário (útil em decoradores de rota). Marcadores dentro de strings não contam.
+            suppression_reason = check_suppression(line_comment(comment_texts, line_num), rule.id)
+            if not suppression_reason and line_num >= 2:
+                prev_masked = masked_lines[line_num - 2] if line_num - 2 < len(masked_lines) else ""
+                if not prev_masked.strip():
+                    suppression_reason = check_suppression(line_comment(comment_texts, line_num - 1), rule.id)
             snippet_text = custom_snippet or raw_line.strip()
 
             if suppression_reason:

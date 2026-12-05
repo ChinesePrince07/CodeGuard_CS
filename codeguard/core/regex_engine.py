@@ -6,6 +6,7 @@ import re
 from typing import Optional
 
 from codeguard.core.models import Finding, IgnoredFinding, Rule
+from codeguard.core.source_utils import line_comment, mask_comments
 
 IGNORE_MARKER_RE = re.compile(
     r"codeguard\s*:\s*ignore(?:\s*[=:]?\s*([A-Za-z0-9_,\s-]+))?",
@@ -13,9 +14,12 @@ IGNORE_MARKER_RE = re.compile(
 )
 
 
-def check_suppression(line_text: str, rule_id: str) -> Optional[str]:
+def check_suppression(comment_text: str, rule_id: str) -> Optional[str]:
     """
-    Verifica se a linha possui diretiva de supressão codeguard:ignore aplicável à regra.
+    Verifica se o texto de COMENTÁRIO da linha possui diretiva codeguard:ignore aplicável à regra.
+
+    Deve receber apenas o texto de comentário (ver source_utils.mask_comments), nunca a linha crua:
+    assim, um marcador dentro de uma string (eval(x + "codeguard:ignore")) não suprime nada.
 
     Formatos aceitos:
       - # codeguard:ignore                -> ignora todas as regras na linha
@@ -23,7 +27,7 @@ def check_suppression(line_text: str, rule_id: str) -> Optional[str]:
       - // codeguard:ignore=CG-001,CG-002 -> ignora CG-001 e CG-002
     Retorna a razão registrada caso suprimido, ou None caso contrário.
     """
-    match = IGNORE_MARKER_RE.search(line_text)
+    match = IGNORE_MARKER_RE.search(comment_text)
     if not match:
         return None
 
@@ -57,18 +61,6 @@ def extract_context(lines: list[str], line_number: int, radius: int = 2) -> tupl
     return before, after
 
 
-def _is_pure_comment_line(stripped: str, language: str, in_js_block_comment: bool) -> bool:
-    """Ignora linhas puramente de comentário em código-fonte para reduzir falsos positivos."""
-    if language == "python":
-        return stripped.startswith("#")
-    if language == "javascript":
-        if in_js_block_comment:
-            return True
-        if stripped.startswith("//") or (stripped.startswith("/*") and stripped.endswith("*/")):
-            return True
-    return False
-
-
 def apply_regex_rules(
     content: str,
     file_path: str,
@@ -95,35 +87,16 @@ def apply_regex_rules(
     if not applicable_rules:
         return findings, ignored
 
-    in_js_block_comment = False
+    masked_text, comment_texts = mask_comments(content, language)
+    masked_lines = masked_text.splitlines()
 
     for line_idx, raw_line in enumerate(lines):
         line_num = line_idx + 1
-        stripped = raw_line.strip()
-        if not stripped:
+        # Casa padrões apenas contra o código (comentários viram espaços, colunas preservadas);
+        # raw_line é mantida para o snippet exibido.
+        code_for_match = masked_lines[line_idx] if line_idx < len(masked_lines) else raw_line
+        if not code_for_match.strip():
             continue
-
-        if language == "javascript":
-            if not in_js_block_comment and "/*" in stripped and "*/" not in stripped:
-                if stripped.startswith("/*"):
-                    in_js_block_comment = True
-                    continue
-            elif in_js_block_comment:
-                if "*/" in stripped:
-                    in_js_block_comment = False
-                continue
-
-        if _is_pure_comment_line(stripped, language, in_js_block_comment):
-            continue
-
-        # Remove comentários inline apenas durante o casamento do padrão para não casar exemplos comentados,
-        # preservando raw_line para checar codeguard:ignore e exibir o trecho fiel!
-        code_for_match = raw_line
-        if language == "python" and "#" in raw_line:
-            # Preserva strings que possam ter '#', removendo apenas comentário final evidente com codeguard:ignore
-            code_for_match = re.sub(r"#\s*codeguard\s*:.*$", "", raw_line, flags=re.IGNORECASE)
-        elif language == "javascript" and "//" in raw_line:
-            code_for_match = re.sub(r"//\s*codeguard\s*:.*$", "", raw_line, flags=re.IGNORECASE)
 
         for rule, patterns in applicable_rules:
             matched_obj: Optional[re.Match[str]] = None
@@ -136,7 +109,7 @@ def apply_regex_rules(
             if matched_obj is None:
                 continue
 
-            suppression_reason = check_suppression(raw_line, rule.id)
+            suppression_reason = check_suppression(line_comment(comment_texts, line_num), rule.id)
             if suppression_reason:
                 ignored.append(
                     IgnoredFinding(
