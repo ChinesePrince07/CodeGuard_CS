@@ -5,17 +5,17 @@ severity: critical
 category: A03:2021 - Injection
 cwe: CWE-89
 phase: MVP
-engine: regex
-patterns:
-  - '(?i)\bf"\s*(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^"]*\{[^}]+\}'
-  - '(?i)\bf''\s*(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^'']*\{[^}]+\}'
-  - '(?i)"\s*(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^"]*"\s*(?:\+|%\s*[A-Za-z0-9_(]|\.format\s*\()'
-  - '(?i)''\s*(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^'']*''\s*(?:\+|%\s*[A-Za-z0-9_(]|\.format\s*\()'
-  - '(?i)`\s*(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^`]*\$\{[^}]+\}'
+engine: hybrid
+ast_check: sql_injection
+# Padrão JavaScript (template literal com interpolacao). Em Python a deteccao e feita pelo checker AST sql_injection.
+patterns: |
+  (?i)`\s*(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^`]*\$\{[^}]+\}
 description: A construção dinâmica de instruções SQL concatenando variáveis permite que um atacante altere a lógica da consulta (SQL Injection), lendo ou destruindo dados do banco.
 recommendation: Utilize consultas parametrizadas (prepared statements / placeholders) ou métodos seguros de ORM sem interpolar strings.
-bad_example: 'cursor.execute(f"SELECT * FROM users WHERE username = ''{username}''")'
-good_example: 'cursor.execute("SELECT * FROM users WHERE username = ?", (username,))'
+bad_example: |
+  cursor.execute(f"SELECT * FROM users WHERE username = '{username}'")
+good_example: |
+  cursor.execute("SELECT * FROM users WHERE username = ?", (username,))
 references:
   - https://cwe.mitre.org/data/definitions/89.html
   - https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html

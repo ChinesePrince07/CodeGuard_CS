@@ -479,6 +479,73 @@ def _check_insecure_cookie(tree: ast.AST, lines: list[str]) -> list[tuple[int, i
     return hits
 
 
+def _sql_starts(value: str) -> bool:
+    """True se o texto (apenas as primeiras letras, ignorando aspas) começa com um comando SQL."""
+    if not isinstance(value, str):
+        return False
+    t = value.strip()
+    if len(t) >= 2 and t[0] in ("'", '"') and t[-1] == t[0]:
+        t = t[1:-1].strip()
+    return t.upper().startswith(("SELECT", "INSERT", "UPDATE", "DELETE"))
+
+
+def _first_sql_literal(node: ast.AST) -> bool:
+    """True se o primeiro literal de string do nó (ou JoinedStr) começa com um comando SQL."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return _sql_starts(node.value)
+    if isinstance(node, ast.JoinedStr):
+        for val in node.values:
+            if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                return _sql_starts(val.value)
+            if isinstance(val, ast.FormattedValue):
+                break
+    return False
+
+
+def _check_sql_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-004: SQL montado por interpolar/concatenar variáveis (f-string, +, %, .format)."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+
+    def add(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    for node in ast.walk(tree):
+        # f-string (JoinedStr) que começa com SQL e interpola variavel
+        if isinstance(node, ast.JoinedStr):
+            has_interp = any(isinstance(v, ast.FormattedValue) for v in node.values)
+            if has_interp and _first_sql_literal(node):
+                add(node)
+                continue
+
+        # Concatenação: "SQL..." + var  (lado esquerdo é literal SQL)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            if _first_sql_literal(node.left):
+                add(node)
+                continue
+
+        # Operador %: "SQL..." % var
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+            if _first_sql_literal(node.left):
+                add(node)
+                continue
+
+        # "SQL...".format(...)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "format"
+            and _first_sql_literal(node.func.value)
+        ):
+            add(node)
+            continue
+
+    return hits
+
+
 AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]] = {
     "unprotected_route": _check_unprotected_routes,
     "idor_route": _check_idor_routes,
@@ -486,6 +553,7 @@ AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int
     "exposed_exception": _check_exposed_exceptions,
     "unvalidated_upload": _check_unvalidated_uploads,
     "insecure_cookie": _check_insecure_cookie,
+    "sql_injection": _check_sql_injection,
 }
 
 

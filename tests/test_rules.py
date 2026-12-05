@@ -81,6 +81,15 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
             'cursor.execute("SELECT * FROM users WHERE email = ?", (email,))',
         )
 
+    def test_cg_004_sql_triple_quoted_fstring(self) -> None:
+        # f-string com aspas triplas (multilinha) + interpolar -> CG-004
+        self._assert_rule_behavior(
+            "CG-004",
+            'q = f"""SELECT * FROM u WHERE n=\'{n}\'"""\n'
+            "cur.execute(q)",
+            'cur.execute("SELECT * FROM u WHERE n = ?", (n,))',
+        )
+
     def test_cg_005_eval_exec(self) -> None:
         self._assert_rule_behavior(
             "CG-005",
