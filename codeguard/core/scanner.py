@@ -93,6 +93,20 @@ def detect_language(filename: Optional[str] = None, content: str = "") -> Option
     return "python"
 
 
+def parse_excluded_dirs(text: str) -> set[str]:
+    """Converte o texto do campo "Pastas excluídas" (separado por vírgulas) no conjunto exato de pastas.
+
+    A configuração deve ser ATRIBUÍDA a partir deste resultado (não acrescentada ao padrão), para que
+    remover uma pasta do texto (ex.: ``env``) realmente a reinclua na análise (RF-35).
+    """
+    return {part.strip() for part in text.split(",") if part.strip()}
+
+
+def format_excluded_dirs(folders: set[str]) -> str:
+    """Texto inicial do campo de pastas excluídas, montado a partir da configuração real."""
+    return ", ".join(sorted(folders))
+
+
 def _is_unsafe_archive_path(entry_name: str) -> bool:
     """Proteção contra Path Traversal / Zip Slip (RNF-04)."""
     normalized = entry_name.replace("\\", "/")

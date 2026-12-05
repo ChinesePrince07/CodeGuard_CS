@@ -53,6 +53,52 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
         self.assertEqual(res.findings[0].rule_id, "CG-001")
         self.assertEqual(len(res.ignored_findings), 2)
 
+    def _scan_rule(self, rule_id: str, code: str, language: str, filename: str):
+        scanner = CodeGuardScanner(config=ScanConfig(enabled_rule_ids={rule_id}))
+        return scanner.scan_snippet(code, language=language, virtual_filename=filename)
+
+    def test_js_inline_block_comment_does_not_hide_code(self) -> None:
+        res = self._scan_rule("CG-005", "/* nota */ eval(userInput);\n", "javascript", "a.js")
+        self.assertEqual([f.line for f in res.findings], [1])
+
+    def test_js_code_after_block_comment_end_is_analyzed(self) -> None:
+        code = "/* inicio\n   meio */ eval(userInput);\n"
+        res = self._scan_rule("CG-005", code, "javascript", "a.js")
+        self.assertEqual([f.line for f in res.findings], [2])
+
+    def test_js_comment_marker_inside_string_does_not_hide_code(self) -> None:
+        res = self._scan_rule("CG-005", 'const s = "/*"; eval(x);\n', "javascript", "a.js")
+        self.assertEqual(len(res.findings), 1)
+
+    def test_js_commented_code_is_not_flagged(self) -> None:
+        code = "// eval(x)\n/* eval(y)\n   eval(z) */\n"
+        res = self._scan_rule("CG-005", code, "javascript", "a.js")
+        self.assertEqual(res.findings, [])
+
+    def test_mask_comments_preserves_columns_and_lines(self) -> None:
+        from codeguard.core.source_utils import mask_comments
+
+        code = 'x = "a # b"  # real\ny = 1  # outro\n'
+        masked, comments = mask_comments(code, "python")
+        self.assertEqual(len(masked), len(code))
+        self.assertEqual(masked.splitlines()[0].rstrip(), 'x = "a # b"')
+        self.assertEqual(comments, ["# real", "# outro"])
+
+    def test_suppression_marker_inside_string_does_not_suppress_python(self) -> None:
+        res = self._scan_rule("CG-005", 'eval(x + "codeguard:ignore")\n', "python", "a.py")
+        self.assertEqual(len(res.findings), 1)
+        self.assertEqual(res.ignored_findings, [])
+
+    def test_suppression_marker_inside_string_does_not_suppress_js(self) -> None:
+        res = self._scan_rule("CG-005", 'eval(x + "codeguard:ignore");\n', "javascript", "a.js")
+        self.assertEqual(len(res.findings), 1)
+
+    def test_suppression_in_real_comment_still_works(self) -> None:
+        py = self._scan_rule("CG-005", "eval(x)  # codeguard:ignore\n", "python", "a.py")
+        js = self._scan_rule("CG-005", "eval(x); // codeguard:ignore\n", "javascript", "a.js")
+        self.assertEqual((py.findings, len(py.ignored_findings)), ([], 1))
+        self.assertEqual((js.findings, len(js.ignored_findings)), ([], 1))
+
     def test_zip_upload_and_zip_slip_protection(self) -> None:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:

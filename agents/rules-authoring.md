@@ -37,7 +37,23 @@ phase: MVP
 ```
 
 Para regras AST, troque `pattern` por `ast_check` com o identificador suportado
-pelo `ast_engine.py`.
+pelo `ast_engine.py` (`AST_CHECK_REGISTRY`).
+
+### Regras `hybrid`: atenção
+
+- Em **Python**, uma regra `hybrid` roda **somente o checker AST**; os `patterns` valem apenas para
+  JavaScript. Ao converter uma regra `regex` para `hybrid`, o checker AST precisa cobrir tudo que o
+  regex cobria em Python (teste de paridade com todos os casos positivos antigos).
+- Checkers AST nunca devem tratar texto em `ast.Constant` (docstrings, literais) como evidência.
+- Checagens AST disponíveis: `unprotected_route`, `idor_route`, `unvalidated_input`,
+  `exposed_exception`, `unvalidated_upload`, `insecure_cookie` (CG-016), `sql_injection` (CG-004),
+  `command_injection` (CG-006), `unsafe_deserialization` (CG-009) e `sensitive_log` (CG-019).
+
+### Comentários e supressão
+
+Os motores regex e AST usam `codeguard/core/source_utils.mask_comments`: padrões casam contra o
+código com comentários mascarados (colunas preservadas) e `codeguard:ignore` só vale dentro de
+comentário real, nunca dentro de string.
 
 ## Checklist da regra
 

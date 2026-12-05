@@ -34,10 +34,18 @@ class AIAssistanceResponse:
     )
 
 
+DEFAULT_MODEL = "gpt-4o-mini"
+
+
+def resolve_model_name(model: Optional[str] = None) -> str:
+    """Modelo efetivo: parâmetro explícito > variável OPENAI_MODEL > padrão ``gpt-4o-mini``."""
+    return model or os.environ.get("OPENAI_MODEL") or DEFAULT_MODEL
+
+
 def generate_ai_assistance(
     finding: Finding,
     api_key: Optional[str] = None,
-    model: str = "gpt-4o-mini",
+    model: Optional[str] = None,
     allow_external_api: bool = False,
 ) -> AIAssistanceResponse:
     """
@@ -46,6 +54,7 @@ def generate_ai_assistance(
     caso contrário, opera em modo pedagógico local (zero envio externo de dados).
     """
     effective_key = api_key or os.environ.get("OPENAI_API_KEY")
+    model = resolve_model_name(model)
 
     if allow_external_api and effective_key:
         try:

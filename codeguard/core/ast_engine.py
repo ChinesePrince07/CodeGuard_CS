@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ast
+import re
 from typing import Callable, Optional
 
 from codeguard.core.models import Finding, IgnoredFinding, Rule, ScanError
 from codeguard.core.regex_engine import check_suppression, extract_context
+from codeguard.core.source_utils import line_comment, mask_comments
 
 ROUTE_HTTP_METHODS = {"route", "get", "post", "put", "delete", "patch"}
 
@@ -546,6 +548,125 @@ def _check_sql_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int
     return hits
 
 
+def _dotted_name(node: ast.AST) -> str:
+    """Nome pontilhado de Name/Attribute (ex.: 'subprocess.run'); vazio se não for resolvível."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return ""
+
+
+_SUBPROCESS_FUNCS = {"run", "Popen", "call", "check_call", "check_output"}
+
+
+def _check_command_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-006: os.system/os.popen e subprocess.* com shell=True (em qualquer linha da chamada)."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _dotted_name(node.func)
+        if name in ("os.system", "os.popen"):
+            hits.append((node.lineno, node.col_offset + 1, None))
+            continue
+        prefix, _, func = name.rpartition(".")
+        if prefix == "subprocess" and func in _SUBPROCESS_FUNCS:
+            for kw in node.keywords:
+                if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                    hits.append((node.lineno, node.col_offset + 1, None))
+                    break
+    return hits
+
+
+_PICKLE_LIKE_MODULES = {"pickle", "cPickle", "marshal", "dill"}
+_SAFE_YAML_LOADERS = {"SafeLoader", "CSafeLoader"}
+
+
+def _loader_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return ""
+
+
+def _check_unsafe_deserialization(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-009: pickle/cPickle/marshal/dill.load(s), yaml.unsafe_load e yaml.load sem SafeLoader."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        module, _, func = _dotted_name(node.func).rpartition(".")
+        if module in _PICKLE_LIKE_MODULES and func in ("load", "loads"):
+            hits.append((node.lineno, node.col_offset + 1, None))
+        elif module == "yaml" and func in ("unsafe_load", "unsafe_load_all"):
+            hits.append((node.lineno, node.col_offset + 1, None))
+        elif module == "yaml" and func in ("load", "load_all"):
+            loader_node: Optional[ast.AST] = None
+            for kw in node.keywords:
+                if kw.arg == "Loader":
+                    loader_node = kw.value
+            if loader_node is None and len(node.args) >= 2:
+                loader_node = node.args[1]
+            if loader_node is None or _loader_name(loader_node) not in _SAFE_YAML_LOADERS:
+                hits.append((node.lineno, node.col_offset + 1, None))
+    return hits
+
+
+_SENSITIVE_SINGLE = {"password", "passwd", "senha"}
+_SENSITIVE_PAIRS = {"apikey", "secretkey", "accesstoken", "authtoken", "jwttoken"}
+_LOG_METHODS = {"debug", "info", "warning", "warn", "error", "critical", "exception", "fatal", "log"}
+
+
+def _is_sensitive_identifier(name: str) -> bool:
+    """True se o identificador (snake_case/camelCase) designa senha, chave de API ou token."""
+    parts = [p for p in re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower().split("_") if p]
+    if any(p in _SENSITIVE_SINGLE for p in parts):
+        return True
+    return any(parts[i] + parts[i + 1] in _SENSITIVE_PAIRS for i in range(len(parts) - 1)) or any(
+        p in _SENSITIVE_PAIRS for p in parts
+    )
+
+
+def _expr_has_sensitive_identifier(node: ast.AST) -> bool:
+    """Procura identificador sensível em nós de código; texto em ast.Constant nunca conta."""
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and _is_sensitive_identifier(sub.id):
+            return True
+        if isinstance(sub, ast.Attribute) and _is_sensitive_identifier(sub.attr):
+            return True
+        if isinstance(sub, ast.Subscript):
+            key = sub.slice
+            if isinstance(key, ast.Constant) and isinstance(key.value, str) and _is_sensitive_identifier(key.value):
+                return True
+    return False
+
+
+def _is_log_call(func: ast.AST) -> bool:
+    if isinstance(func, ast.Name):
+        return func.id == "print"
+    if isinstance(func, ast.Attribute) and func.attr in _LOG_METHODS:
+        receiver = _dotted_name(func.value).rpartition(".")[2].lower()
+        return "log" in receiver
+    return False
+
+
+def _check_sensitive_log(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-019: print/logger recebendo identificador sensível (e nunca por texto literal)."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not _is_log_call(node.func):
+            continue
+        args: list[ast.AST] = list(node.args) + [kw.value for kw in node.keywords]
+        if any(_expr_has_sensitive_identifier(a) for a in args):
+            hits.append((node.lineno, node.col_offset + 1, None))
+    return hits
+
+
 AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]] = {
     "unprotected_route": _check_unprotected_routes,
     "idor_route": _check_idor_routes,
@@ -554,6 +675,9 @@ AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int
     "unvalidated_upload": _check_unvalidated_uploads,
     "insecure_cookie": _check_insecure_cookie,
     "sql_injection": _check_sql_injection,
+    "command_injection": _check_command_injection,
+    "unsafe_deserialization": _check_unsafe_deserialization,
+    "sensitive_log": _check_sensitive_log,
 }
 
 
@@ -586,6 +710,8 @@ def apply_ast_rules(
         return findings, ignored, errors
 
     lines = content.splitlines()
+    masked_text, comment_texts = mask_comments(content, "python")
+    masked_lines = masked_text.splitlines()
 
     for rule in ast_rules:
         checker = AST_CHECK_REGISTRY.get(rule.ast_check or "")
@@ -595,9 +721,13 @@ def apply_ast_rules(
         hits = checker(tree, lines)
         for line_num, col_num, custom_snippet in hits:
             raw_line = lines[line_num - 1] if 1 <= line_num <= len(lines) else ""
-            # Também checa comentário de supressão na linha imediatamente acima (útil em decoradores de rota)
-            prev_line = lines[line_num - 2] if line_num >= 2 and line_num - 2 < len(lines) else ""
-            suppression_reason = check_suppression(raw_line, rule.id) or check_suppression(prev_line, rule.id)
+            # Supressão só vale em comentário real: na própria linha ou em linha anterior que seja
+            # SOMENTE comentário (útil em decoradores de rota). Marcadores dentro de strings não contam.
+            suppression_reason = check_suppression(line_comment(comment_texts, line_num), rule.id)
+            if not suppression_reason and line_num >= 2:
+                prev_masked = masked_lines[line_num - 2] if line_num - 2 < len(masked_lines) else ""
+                if not prev_masked.strip():
+                    suppression_reason = check_suppression(line_comment(comment_texts, line_num - 1), rule.id)
             snippet_text = custom_snippet or raw_line.strip()
 
             if suppression_reason:

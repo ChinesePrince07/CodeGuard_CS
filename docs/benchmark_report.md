@@ -2,7 +2,7 @@
 
 ## Consolidado Global
 
-- **Total Verdadeiros Positivos (VP):** 39
+- **Total Verdadeiros Positivos (VP):** 42
 - **Total Falsos Positivos (FP):** 0
 - **Total Falsos Negativos (FN):** 0
 - **Precisão Global:** 100.0%
@@ -70,7 +70,7 @@
 
 ### Projeto: Projeto Misto (Python + JS + Dependencias)
 
-- **Verdadeiros Positivos (VP):** 7
+- **Verdadeiros Positivos (VP):** 10
 - **Falsos Positivos (FP):** 0
 - **Falsos Negativos (FN):** 0
 - **Precisão:** 100.0%
@@ -80,20 +80,12 @@
 
 | Regra | VP | FP | FN | Precisão | Recall |
 | :---- | :-: | :-: | :-: | :------: | :----: |
+| CG-004 | 1 | 0 | 0 | 100% | 100% |
 | CG-005 | 1 | 0 | 0 | 100% | 100% |
+| CG-006 | 1 | 0 | 0 | 100% | 100% |
 | CG-007 | 1 | 0 | 0 | 100% | 100% |
 | CG-009 | 1 | 0 | 0 | 100% | 100% |
 | CG-010 | 1 | 0 | 0 | 100% | 100% |
 | CG-017 | 1 | 0 | 0 | 100% | 100% |
+| CG-019 | 1 | 0 | 0 | 100% | 100% |
 | CG-022 | 2 | 0 | 0 | 100% | 100% |
-
----
-
-## Discussão Técnica e Limitações Reconhecidas (Seções 4 e 7)
-
-1. **Quando podem ocorrer Falsos Positivos (FP):**
-   - Chaves fictícias longas em testes automatizados podem acionar `CG-001` ou `CG-002` se tiverem aparência de segredo real. **Mitigação:** diretiva `# codeguard:ignore CG-001`, que suprime o alerta mantendo registro auditável no resumo (`RF-32`, `RF-33`).
-   - Rotas públicas com nomes fora das convenções usuais (`login`, `health`, `register`, `public_*`) podem ser sinalizadas por `CG-013`.
-2. **Quando podem ocorrer Falsos Negativos (FN):**
-   - Fluxos *tainted* distribuídos entre múltiplos arquivos/funções (ex.: SQL montado dinamicamente em um módulo auxiliar e executado em outro) fogem do escopo intencional da ferramenta, pois o CodeGuard não implementa *taint analysis* interprocedural completa.
-   - Decoradores customizados de autenticação com nomenclatura própria não listada no `ast_engine.py`.

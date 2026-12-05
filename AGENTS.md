@@ -12,7 +12,7 @@
    - agents/change-checklist.md - checklist de PR/commit
 
 2. Comando obrigatório
-   - pytest deve passar em todos os branches (37 testes atuais)
+   - pytest deve passar em todos os branches (78 testes atuais)
    - ruff check . deve passar (lint)
 
 3. Regra de ouro

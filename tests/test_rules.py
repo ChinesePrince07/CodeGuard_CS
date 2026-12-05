@@ -104,6 +104,27 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
             'subprocess.run(["ls", pasta], check=True)',
         )
 
+    def test_cg_006_command_injection_multiline_shell_true(self) -> None:
+        self._assert_rule_behavior(
+            "CG-006",
+            "subprocess.run(cmd,\n    shell=True)\n",
+            'subprocess.run(["ls", "-l"], shell=False)\n',
+        )
+
+    def test_cg_006_os_system_and_list_args(self) -> None:
+        self._assert_rule_behavior(
+            "CG-006",
+            'os.system(f"ping {host}")\n',
+            'subprocess.run(["ping", host], check=True)\n',
+        )
+
+    def test_cg_006_popen_shell_true_multiline(self) -> None:
+        self._assert_rule_behavior(
+            "CG-006",
+            "subprocess.Popen(\n    cmd,\n    stdout=PIPE,\n    shell=True,\n)\n",
+            "subprocess.Popen(\n    [cmd],\n    stdout=PIPE,\n)\n",
+        )
+
     def test_cg_007_xss_rendering(self) -> None:
         self._assert_rule_behavior(
             "CG-007",
@@ -112,6 +133,14 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
             language="javascript",
             filename="view.js",
         )
+
+    def test_cg_007_innerhtml_empty_string_and_comparison_do_not_alert(self) -> None:
+        for safe in ('el.innerHTML = "";', "el.innerHTML = '';", "if (el.innerHTML == x) {}", "if (el.innerHTML === x) {}"):
+            self.assertNotIn("CG-007", self._scan_only_rule("CG-007", safe, "javascript", "a.js"), safe)
+
+    def test_cg_007_innerhtml_assignments_with_data_alert(self) -> None:
+        for vuln in ("el.innerHTML = x;", "el.innerHTML += x;", 'el.innerHTML = "" + x;'):
+            self.assertIn("CG-007", self._scan_only_rule("CG-007", vuln, "javascript", "a.js"), vuln)
 
     def test_cg_008_debug_enabled(self) -> None:
         self._assert_rule_behavior(
@@ -126,6 +155,28 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
             "dados = yaml.load(conteudo_externo)",
             "dados = yaml.safe_load(conteudo_externo)",
         )
+
+    def test_cg_009_yaml_load_with_safe_loader_does_not_alert(self) -> None:
+        for safe in (
+            "yaml.load(open(p), Loader=yaml.SafeLoader)",
+            "yaml.load(open(p), yaml.SafeLoader)",
+            "yaml.load(f, Loader=yaml.CSafeLoader)",
+            "yaml.load(\n    open(p),\n    Loader=SafeLoader,\n)",
+        ):
+            self.assertNotIn("CG-009", self._scan_only_rule("CG-009", safe, "python", "a.py"), safe)
+
+    def test_cg_009_unsafe_yaml_and_pickle_family_alert(self) -> None:
+        for vuln in (
+            "yaml.load(open(p))",
+            "yaml.load(f, Loader=yaml.Loader)",
+            "yaml.load(f, yaml.FullLoader)",
+            "yaml.unsafe_load(f)",
+            "pickle.loads(b)",
+            "cPickle.load(f)",
+            "marshal.loads(b)",
+            "dill.load(f)",
+        ):
+            self.assertIn("CG-009", self._scan_only_rule("CG-009", vuln, "python", "a.py"), vuln)
 
     def test_cg_010_tls_disabled(self) -> None:
         self._assert_rule_behavior(
@@ -306,6 +357,30 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
             'logger.info(f"Autenticando usuario com password={password}")',
             'logger.info("Autenticando usuario id=%s", user_id)',
         )
+
+    def test_cg_019_literal_text_does_not_alert(self) -> None:
+        for code, lang, fn in (
+            ('print("Digite sua senha")', "python", "a.py"),
+            ('logger.info("Token de acesso expirado, faca login")', "python", "a.py"),
+            ('console.log("Digite sua senha");', "javascript", "a.js"),
+            ("console.log('A senha deve ter 8 caracteres');", "javascript", "a.js"),
+        ):
+            self.assertNotIn("CG-019", self._scan_only_rule("CG-019", code, lang, fn), code)
+
+    def test_cg_019_sensitive_identifiers_alert(self) -> None:
+        for code, lang, fn in (
+            ("print(password)", "python", "a.py"),
+            ('print(f"{senha}")', "python", "a.py"),
+            ('logger.info("login %s", api_key)', "python", "a.py"),
+            ('logging.debug("t: " + access_token)', "python", "a.py"),
+            ("print(user.password)", "python", "a.py"),
+            ('print(data["secret_key"])', "python", "a.py"),
+            ('console.log("password:", password);', "javascript", "a.js"),
+            ("console.log(`senha ${senha}`);", "javascript", "a.js"),
+            ('console.log("token: " + auth_token);', "javascript", "a.js"),
+            ("console.log(password);", "javascript", "a.js"),
+        ):
+            self.assertIn("CG-019", self._scan_only_rule("CG-019", code, lang, fn), code)
 
     def test_cg_020_unvalidated_upload_ast(self) -> None:
         vuln = (

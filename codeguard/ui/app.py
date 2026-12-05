@@ -18,7 +18,7 @@ import streamlit as st  # type: ignore[import-not-found]
 from codeguard.core.ai_assistant import PRIVACY_NOTICE, generate_ai_assistance
 from codeguard.core.models import Finding, ScanConfig, ScanResult, Severity
 from codeguard.core.rule_loader import load_rules
-from codeguard.core.scanner import CodeGuardScanner
+from codeguard.core.scanner import CodeGuardScanner, format_excluded_dirs, parse_excluded_dirs
 from codeguard.report.exporter import (
     export_html,
     export_json,
@@ -344,7 +344,7 @@ def main() -> None:
 
         extra_excluded = st.text_input(
             "Pastas excluídas (separadas por vírgula, RF-35)",
-            value="node_modules, .git, venv, .venv, __pycache__, dist, build",
+            value=format_excluded_dirs(ScanConfig().excluded_dirs),
         )
 
         st.divider()
@@ -366,9 +366,7 @@ def main() -> None:
         min_severity=Severity.from_str(min_sev_str),
         enabled_rule_ids=enabled_ids,
     )
-    for folder in extra_excluded.split(","):
-        if folder.strip():
-            config.excluded_dirs.add(folder.strip())
+    config.excluded_dirs = parse_excluded_dirs(extra_excluded)
 
     scanner = CodeGuardScanner(rules=all_rules, config=config)
 
