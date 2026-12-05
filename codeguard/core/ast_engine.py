@@ -32,7 +32,6 @@ AUTH_BODY_KEYWORDS = {
     "require_auth",
     "is_authenticated",
     "oauth2_scheme",
-    "session.get",
 }
 
 PUBLIC_ROUTE_NAMES = {
@@ -59,11 +58,64 @@ OWNERSHIP_KEYWORDS = {
     "has_permission",
     "is_admin",
     "g.user",
-    "session",
     "user_id == ",
     "!= current_user",
     "== current_user",
 }
+
+
+def _iter_code_leaves(node: ast.AST):
+    """Yield nós de código (Name/Attribute/Call/Compare), ignorando literais e docstrings (Constant)."""
+    for child in ast.walk(node):
+        if isinstance(child, (ast.Name, ast.Attribute, ast.Call, ast.Compare)):
+            yield child
+
+
+def _is_user_session_node(node: ast.AST) -> bool:
+    """True apenas para acesso à sessão do usuário: session.get(...) ou session[...].
+
+    Nunca casa com db.session, requests.session ou qualquer atributo cujo base não seja o nome `session`.
+    """
+    if isinstance(node, ast.Attribute):
+        if isinstance(node.value, ast.Name) and node.value.id == "session":
+            return node.attr in ("get",)
+        return False
+    if isinstance(node, ast.Subscript):
+        return isinstance(node.value, ast.Name) and node.value.id == "session"
+    return False
+
+
+def _code_text(func_node: ast.AST) -> str:
+    """Reconstroi o texto dos nós de código, ignorando docstrings e literais (Constant).
+
+    Usado para buscar palavras-chave de propriedade/autenticação sem falsos positivos
+    em docstrings ou strings de exemplo.
+    """
+    parts: list[str] = []
+    for child in ast.walk(func_node):
+        if isinstance(child, ast.Constant):
+            continue
+        try:
+            parts.append(ast.unparse(child))
+        except Exception:
+            pass
+    return " ".join(parts).lower()
+
+
+def _has_abort_401_403_or_redirect(func_node: ast.AST) -> bool:
+    """Detecta abort(401)/abort(403), redirect(...) ou constante 401/403 no código da rota."""
+    for sub in _iter_code_leaves(func_node):
+        if isinstance(sub, ast.Call):
+            fname = sub.func
+            if isinstance(fname, ast.Name) and fname.id == "abort":
+                if any(
+                    isinstance(a, ast.Constant) and isinstance(a.value, int) and a.value in (401, 403)
+                    for a in sub.args
+                ):
+                    return True
+            if isinstance(fname, ast.Attribute) and fname.attr == "redirect":
+                return True
+    return False
 
 ID_PARAM_NAMES = {
     "id",
@@ -177,11 +229,15 @@ def _has_auth_protection(func_node: ast.FunctionDef | ast.AsyncFunctionDef, deco
         if "depends(" in def_str and any(k in def_str for k in ("auth", "user", "token", "oauth", "permission")):
             return True
 
-    # 3. Checagem explícita de sessão/usuário no corpo da rota
-    body_src = _decorator_to_str(func_node).lower()
-    if any(kw.lower() in body_src for kw in AUTH_BODY_KEYWORDS):
-        return True
-    if "session" in body_src and ("401" in body_src or "403" in body_src or "abort(" in body_src or "redirect(" in body_src):
+    # 3. Checagem explícita de sessão/usuário no corpo da rota (somente nós de código)
+    for sub in _iter_code_leaves(func_node):
+        if isinstance(sub, ast.Name) and sub.id in AUTH_BODY_KEYWORDS:
+            return True
+        if _is_user_session_node(sub):
+            return True
+
+    # 4. abort(401)/abort(403), redirect(...) ou constante 401/403 protegem a rota
+    if _has_abort_401_403_or_redirect(func_node):
         return True
 
     return False
@@ -235,8 +291,12 @@ def _check_idor_routes(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, 
             continue
 
         # Verifica se o corpo da função valida propriedade/autorização do objeto
-        func_src = "\n".join(lines[node.lineno - 1 : getattr(node, "end_lineno", node.lineno)])
-        if any(own_kw in func_src for own_kw in OWNERSHIP_KEYWORDS):
+        func_code = _code_text(node)
+        if any(own_kw.lower() in func_code for own_kw in OWNERSHIP_KEYWORDS):
+            continue
+        if any(_is_user_session_node(sub) for sub in _iter_code_leaves(node)):
+            continue
+        if _has_abort_401_403_or_redirect(node):
             continue
 
         hits.append((lookup_line, 1, None))

@@ -174,6 +174,30 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
         )
         self._assert_rule_behavior("CG-014", vuln, safe)
 
+    def test_cg_013_db_session_does_not_count_as_auth(self) -> None:
+        """db.session.get(...) não é sessão de usuário: rota continua sem auth."""
+        vuln = (
+            '@app.route("/f/<int:invoice_id>", methods=["DELETE"])\n'
+            "def f(invoice_id):\n"
+            "    x = db.session.get(Invoice, invoice_id)\n"
+            "    db.session.delete(x)\n"
+            "    return 'ok'\n"
+        )
+        pos = self._scan_only_rule("CG-013", vuln, "python", "sample.py")
+        self.assertIn("CG-013", pos, "Rota com db.session sem auth deve disparar CG-013.")
+
+    def test_cg_014_db_session_does_not_count_as_ownership(self) -> None:
+        """db.session.get(...) não prova propriedade: rota continua vulnerável a IDOR."""
+        vuln = (
+            '@app.route("/f/<int:invoice_id>", methods=["DELETE"])\n'
+            "def f(invoice_id):\n"
+            "    x = db.session.get(Invoice, invoice_id)\n"
+            "    db.session.delete(x)\n"
+            "    return 'ok'\n"
+        )
+        pos = self._scan_only_rule("CG-014", vuln, "python", "sample.py")
+        self.assertIn("CG-014", pos, "Rota com db.session sem checar dono deve disparar CG-014.")
+
     def test_cg_015_unvalidated_input(self) -> None:
         vuln = (
             "def processar():\n"
