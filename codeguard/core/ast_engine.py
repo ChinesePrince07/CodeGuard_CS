@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from typing import Callable, Optional
 
 from codeguard.core.models import Finding, IgnoredFinding, Rule, ScanError
@@ -616,6 +617,56 @@ def _check_unsafe_deserialization(tree: ast.AST, lines: list[str]) -> list[tuple
     return hits
 
 
+_SENSITIVE_SINGLE = {"password", "passwd", "senha"}
+_SENSITIVE_PAIRS = {"apikey", "secretkey", "accesstoken", "authtoken", "jwttoken"}
+_LOG_METHODS = {"debug", "info", "warning", "warn", "error", "critical", "exception", "fatal", "log"}
+
+
+def _is_sensitive_identifier(name: str) -> bool:
+    """True se o identificador (snake_case/camelCase) designa senha, chave de API ou token."""
+    parts = [p for p in re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower().split("_") if p]
+    if any(p in _SENSITIVE_SINGLE for p in parts):
+        return True
+    return any(parts[i] + parts[i + 1] in _SENSITIVE_PAIRS for i in range(len(parts) - 1)) or any(
+        p in _SENSITIVE_PAIRS for p in parts
+    )
+
+
+def _expr_has_sensitive_identifier(node: ast.AST) -> bool:
+    """Procura identificador sensível em nós de código; texto em ast.Constant nunca conta."""
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and _is_sensitive_identifier(sub.id):
+            return True
+        if isinstance(sub, ast.Attribute) and _is_sensitive_identifier(sub.attr):
+            return True
+        if isinstance(sub, ast.Subscript):
+            key = sub.slice
+            if isinstance(key, ast.Constant) and isinstance(key.value, str) and _is_sensitive_identifier(key.value):
+                return True
+    return False
+
+
+def _is_log_call(func: ast.AST) -> bool:
+    if isinstance(func, ast.Name):
+        return func.id == "print"
+    if isinstance(func, ast.Attribute) and func.attr in _LOG_METHODS:
+        receiver = _dotted_name(func.value).rpartition(".")[2].lower()
+        return "log" in receiver
+    return False
+
+
+def _check_sensitive_log(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-019: print/logger recebendo identificador sensível (e nunca por texto literal)."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not _is_log_call(node.func):
+            continue
+        args: list[ast.AST] = list(node.args) + [kw.value for kw in node.keywords]
+        if any(_expr_has_sensitive_identifier(a) for a in args):
+            hits.append((node.lineno, node.col_offset + 1, None))
+    return hits
+
+
 AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]] = {
     "unprotected_route": _check_unprotected_routes,
     "idor_route": _check_idor_routes,
@@ -626,6 +677,7 @@ AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int
     "sql_injection": _check_sql_injection,
     "command_injection": _check_command_injection,
     "unsafe_deserialization": _check_unsafe_deserialization,
+    "sensitive_log": _check_sensitive_log,
 }
 
 

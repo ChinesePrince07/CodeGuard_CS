@@ -5,9 +5,15 @@ severity: medium
 category: A09:2021 - Security Logging and Monitoring Failures
 cwe: CWE-532
 phase: Completa
-engine: regex
-patterns:
-  - '(?i)\b(?:print|console\.(?:log|info|debug|warn|error)|(?:logger|logging)\.(?:debug|info|warning|warn|error|critical))\s*\([^)]*\b(?:password|passwd|senha|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|jwt[_-]?token)\b'
+engine: hybrid
+ast_check: sensitive_log
+# Padrões JavaScript (em Python a deteccao e feita pelo checker AST sensitive_log, que ignora texto literal).
+# Casam apenas identificador sensivel como argumento: primeiro argumento, argumento separado por virgula,
+# concatenacao com '+' ou interpolacao ${...}; prosa literal entre aspas nunca dispara.
+patterns: |
+  (?i)\bconsole\.(?:log|info|debug|warn|error)\s*\(\s*(?:[\w$]*\.)*[\w$]*(?:password|passwd|senha|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|jwt[_-]?token)\b
+  (?i)\bconsole\.(?:log|info|debug|warn|error)\s*\((?:[^"'`()]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)*?[,+]\s*(?:[\w$]*\.)*[\w$]*(?:password|passwd|senha|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|jwt[_-]?token)\b
+  (?i)\bconsole\.(?:log|info|debug|warn|error)\s*\([^;]*`[^`]*\$\{[^}]*(?:[\w$]*\.)*[\w$]*(?:password|passwd|senha|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|jwt[_-]?token)\b
 description: Gravar senhas, chaves de API ou tokens de sessão em saídas de console e arquivos de log expõe credenciais a operadores, sistemas centralizados de monitoramento e backups.
 recommendation: Mascare ou remova campos sensíveis antes de registrar eventos, logando apenas identificadores não confidenciais (como user_id ou request_id).
 bad_example: 'logger.info(f"Tentativa de login de {email} com senha {password}")'

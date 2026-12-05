@@ -358,6 +358,30 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
             'logger.info("Autenticando usuario id=%s", user_id)',
         )
 
+    def test_cg_019_literal_text_does_not_alert(self) -> None:
+        for code, lang, fn in (
+            ('print("Digite sua senha")', "python", "a.py"),
+            ('logger.info("Token de acesso expirado, faca login")', "python", "a.py"),
+            ('console.log("Digite sua senha");', "javascript", "a.js"),
+            ("console.log('A senha deve ter 8 caracteres');", "javascript", "a.js"),
+        ):
+            self.assertNotIn("CG-019", self._scan_only_rule("CG-019", code, lang, fn), code)
+
+    def test_cg_019_sensitive_identifiers_alert(self) -> None:
+        for code, lang, fn in (
+            ("print(password)", "python", "a.py"),
+            ('print(f"{senha}")', "python", "a.py"),
+            ('logger.info("login %s", api_key)', "python", "a.py"),
+            ('logging.debug("t: " + access_token)', "python", "a.py"),
+            ("print(user.password)", "python", "a.py"),
+            ('print(data["secret_key"])', "python", "a.py"),
+            ('console.log("password:", password);', "javascript", "a.js"),
+            ("console.log(`senha ${senha}`);", "javascript", "a.js"),
+            ('console.log("token: " + auth_token);', "javascript", "a.js"),
+            ("console.log(password);", "javascript", "a.js"),
+        ):
+            self.assertIn("CG-019", self._scan_only_rule("CG-019", code, lang, fn), code)
+
     def test_cg_020_unvalidated_upload_ast(self) -> None:
         vuln = (
             '@app.post("/upload")\n'
