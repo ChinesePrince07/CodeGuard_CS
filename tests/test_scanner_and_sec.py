@@ -254,6 +254,19 @@ class TestBenchmarkAndSampleProjects(unittest.TestCase):
             rc_rules = cli_main(["rules"])
             self.assertEqual(rc_rules, 0)
 
+    def test_cli_scan_missing_target_returns_2(self) -> None:
+        """Caminho inexistente (ou --fail-on-findings com erro FileNotFound) retorna codigo 2."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing = Path(tmpdir) / "nao_existe" / "app.py"
+            rc = cli_main(["scan", str(missing), "--fail-on-findings"])
+            self.assertEqual(rc, 2, "caminho inexistente deve retornar 2")
+
+            # Caminho existente sem achados -> 0
+            limpo = Path(tmpdir) / "limpo.py"
+            limpo.write_text("x = 1\n", encoding="utf-8")
+            rc_ok = cli_main(["scan", str(limpo)])
+            self.assertEqual(rc_ok, 0, "arquivo limpo sem --fail-on-findings deve retornar 0")
+
 
 if __name__ == "__main__":
     unittest.main()
