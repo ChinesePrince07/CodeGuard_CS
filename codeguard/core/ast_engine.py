@@ -581,6 +581,41 @@ def _check_command_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int,
     return hits
 
 
+_PICKLE_LIKE_MODULES = {"pickle", "cPickle", "marshal", "dill"}
+_SAFE_YAML_LOADERS = {"SafeLoader", "CSafeLoader"}
+
+
+def _loader_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return ""
+
+
+def _check_unsafe_deserialization(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-009: pickle/cPickle/marshal/dill.load(s), yaml.unsafe_load e yaml.load sem SafeLoader."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        module, _, func = _dotted_name(node.func).rpartition(".")
+        if module in _PICKLE_LIKE_MODULES and func in ("load", "loads"):
+            hits.append((node.lineno, node.col_offset + 1, None))
+        elif module == "yaml" and func in ("unsafe_load", "unsafe_load_all"):
+            hits.append((node.lineno, node.col_offset + 1, None))
+        elif module == "yaml" and func in ("load", "load_all"):
+            loader_node: Optional[ast.AST] = None
+            for kw in node.keywords:
+                if kw.arg == "Loader":
+                    loader_node = kw.value
+            if loader_node is None and len(node.args) >= 2:
+                loader_node = node.args[1]
+            if loader_node is None or _loader_name(loader_node) not in _SAFE_YAML_LOADERS:
+                hits.append((node.lineno, node.col_offset + 1, None))
+    return hits
+
+
 AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]] = {
     "unprotected_route": _check_unprotected_routes,
     "idor_route": _check_idor_routes,
@@ -590,6 +625,7 @@ AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int
     "insecure_cookie": _check_insecure_cookie,
     "sql_injection": _check_sql_injection,
     "command_injection": _check_command_injection,
+    "unsafe_deserialization": _check_unsafe_deserialization,
 }
 
 

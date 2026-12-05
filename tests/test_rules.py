@@ -156,6 +156,28 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
             "dados = yaml.safe_load(conteudo_externo)",
         )
 
+    def test_cg_009_yaml_load_with_safe_loader_does_not_alert(self) -> None:
+        for safe in (
+            "yaml.load(open(p), Loader=yaml.SafeLoader)",
+            "yaml.load(open(p), yaml.SafeLoader)",
+            "yaml.load(f, Loader=yaml.CSafeLoader)",
+            "yaml.load(\n    open(p),\n    Loader=SafeLoader,\n)",
+        ):
+            self.assertNotIn("CG-009", self._scan_only_rule("CG-009", safe, "python", "a.py"), safe)
+
+    def test_cg_009_unsafe_yaml_and_pickle_family_alert(self) -> None:
+        for vuln in (
+            "yaml.load(open(p))",
+            "yaml.load(f, Loader=yaml.Loader)",
+            "yaml.load(f, yaml.FullLoader)",
+            "yaml.unsafe_load(f)",
+            "pickle.loads(b)",
+            "cPickle.load(f)",
+            "marshal.loads(b)",
+            "dill.load(f)",
+        ):
+            self.assertIn("CG-009", self._scan_only_rule("CG-009", vuln, "python", "a.py"), vuln)
+
     def test_cg_010_tls_disabled(self) -> None:
         self._assert_rule_behavior(
             "CG-010",

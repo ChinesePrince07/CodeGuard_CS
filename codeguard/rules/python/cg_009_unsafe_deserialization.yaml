@@ -5,10 +5,8 @@ severity: high
 category: A08:2021 - Software and Data Integrity Failures
 cwe: CWE-502
 phase: MVP
-engine: regex
-patterns:
-  - '\b(?:pickle|cPickle|marshal|dill)\.(?:loads|load)\s*\('
-  - '\byaml\.load\s*\((?![^)]*SafeLoader)'
+engine: ast
+ast_check: unsafe_deserialization
 description: Desserializar objetos com pickle ou yaml.load sem SafeLoader permite instanciar classes arbitrárias e executar comandos no servidor durante o carregamento dos dados.
 recommendation: Utilize formatos seguros de dados como JSON (json.loads) ou yaml.safe_load() ao processar entradas externas.
 bad_example: 'config = yaml.load(raw_payload)'
