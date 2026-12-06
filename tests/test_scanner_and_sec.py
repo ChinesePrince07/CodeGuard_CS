@@ -110,6 +110,24 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
         self.assertFalse(any(e.error_type == "TooManyFiles" for e in res.errors))
         self.assertTrue(any(f.file_path == "z.py" for f in res.findings))
 
+    def test_same_rule_same_line_is_reported_once_in_python_and_js(self) -> None:
+        py = CodeGuardScanner().scan_snippet("os.system(a); os.system(b)\neval(x); eval(y)\n", language="python")
+        self.assertEqual(sorted((f.rule_id, f.line) for f in py.findings), [("CG-005", 2), ("CG-006", 1)])
+        js = CodeGuardScanner().scan_snippet("eval(x); eval(y)\n", language="javascript")
+        self.assertEqual([(f.rule_id, f.line) for f in js.findings], [("CG-005", 1)])
+
+    def test_cli_warns_about_unknown_disabled_rule(self) -> None:
+        import contextlib
+        import io as _io
+
+        from codeguard.cli import main
+
+        err = _io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(_io.StringIO()):
+            code = main(["scan", str(Path(__file__).parent / "samples" / "flask_app" / "safe"), "--disable-rule", "CG-0088"])
+        self.assertEqual(code, 0)
+        self.assertIn("CG-0088", err.getvalue())
+
     def test_zip_upload_and_zip_slip_protection(self) -> None:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:

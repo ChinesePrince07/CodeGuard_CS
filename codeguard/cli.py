@@ -152,8 +152,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _run_scan(args: argparse.Namespace) -> int:
     config = ScanConfig(min_severity=Severity.from_str(args.min_severity))
+    known_ids = {r.id.upper() for r in load_rules(include_disabled=True)}
     for rid in args.disable_rule:
-        config.disabled_rule_ids.add(rid.strip().upper())
+        normalized = rid.strip().upper()
+        if normalized not in known_ids:
+            print(f"Aviso: regra '{normalized}' não existe no catálogo (veja `codeguard rules`).", file=sys.stderr)
+        config.disabled_rule_ids.add(normalized)
     for ex_dir in args.exclude_dir:
         config.excluded_dirs.add(ex_dir.strip())
 

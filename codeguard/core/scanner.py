@@ -177,8 +177,8 @@ class CodeGuardScanner:
             language=detected_lang,
             rules=rules,
         )
-        result.findings.extend(regex_findings)
-        result.ignored_findings.extend(regex_ignored)
+        file_findings = list(regex_findings)
+        file_ignored = list(regex_ignored)
 
         if detected_lang == "python":
             ast_findings, ast_ignored, ast_errors = apply_ast_rules(
@@ -186,9 +186,24 @@ class CodeGuardScanner:
                 file_path=display_path,
                 rules=rules,
             )
-            result.findings.extend(ast_findings)
-            result.ignored_findings.extend(ast_ignored)
+            file_findings.extend(ast_findings)
+            file_ignored.extend(ast_ignored)
             result.errors.extend(ast_errors)
+
+        # Deduplicação apenas dentro do arquivo atual: uma ocorrência por (linha, regra).
+        # Arquivos distintos com mesmo nome/linha/regra nunca se anulam.
+        seen: set[tuple[int, str]] = set()
+        for finding in file_findings:
+            key = (finding.line, finding.rule_id)
+            if key not in seen:
+                seen.add(key)
+                result.findings.append(finding)
+        seen_ignored: set[tuple[int, str]] = set()
+        for ig in file_ignored:
+            key = (ig.line, ig.rule_id)
+            if key not in seen_ignored:
+                seen_ignored.add(key)
+                result.ignored_findings.append(ig)
 
     def scan_snippet(
         self,
