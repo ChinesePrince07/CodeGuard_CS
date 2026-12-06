@@ -77,5 +77,19 @@ class TestModelResolution(unittest.TestCase):
         self.assertIn("${REPORTS_DIR:-./reports_out}", compose)
 
 
+class TestRuleLoaderValidation(unittest.TestCase):
+    def test_unknown_ast_check_is_rejected_at_load(self) -> None:
+        from codeguard.core.rule_loader import validate_rule_dict
+
+        data = {
+            "id": "CG-999", "name": "x", "languages": ["python"], "severity": "low", "category": "c",
+            "cwe": "CWE-1", "engine": "ast", "ast_check": "nao_existe", "description": "d", "recommendation": "r",
+        }
+        with self.assertRaises(ValueError):
+            validate_rule_dict(data)
+        data["ast_check"] = "sql_injection"
+        self.assertEqual(validate_rule_dict(data).ast_check, "sql_injection")
+
+
 if __name__ == "__main__":
     unittest.main()

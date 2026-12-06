@@ -525,14 +525,22 @@ def _first_sql_literal(node: ast.AST) -> bool:
 
 
 def _is_dynamic(node: ast.AST) -> bool:
-    """True se a expressão não for apenas texto/número literal (ou tupla/lista de literais)."""
-    if isinstance(node, ast.Constant):
-        return False
-    if isinstance(node, (ast.Tuple, ast.List)):
-        return any(_is_dynamic(e) for e in node.elts)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return _is_dynamic(node.left) or _is_dynamic(node.right)
-    return True
+    """True se a expressão não for apenas texto/número literal (ou tupla/lista de literais / soma deles).
+
+    Iterativo para não estourar a pilha em cadeias longas de ``+``.
+    """
+    stack: list[ast.AST] = [node]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, ast.Constant):
+            continue
+        if isinstance(cur, (ast.Tuple, ast.List)):
+            stack.extend(cur.elts)
+        elif isinstance(cur, ast.BinOp) and isinstance(cur.op, ast.Add):
+            stack.extend((cur.left, cur.right))
+        else:
+            return True
+    return False
 
 
 def _check_sql_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
@@ -771,6 +779,16 @@ def apply_ast_rules(
             )
         )
         return findings, ignored, errors
+    except (ValueError, RecursionError, MemoryError) as exc:
+        # Entrada patológica (bytes nulos, aninhamento extremo): registra e segue, sem derrubar a análise.
+        errors.append(
+            ScanError(
+                file_path=file_path,
+                error_type="AstParseError",
+                message=f"Não foi possível construir a AST ({type(exc).__name__}); arquivo não analisado por regras AST.",
+            )
+        )
+        return findings, ignored, errors
 
     lines = content.splitlines()
     masked_text, comment_texts = mask_comments(content, "python")
@@ -781,7 +799,17 @@ def apply_ast_rules(
         if checker is None:
             continue
 
-        hits = checker(tree, lines)
+        try:
+            hits = checker(tree, lines)
+        except Exception as exc:  # um checker defeituoso não pode interromper os demais (RF-11)
+            errors.append(
+                ScanError(
+                    file_path=file_path,
+                    error_type="AstCheckError",
+                    message=f"Checker AST '{rule.ast_check}' (regra {rule.id}) falhou: {type(exc).__name__}.",
+                )
+            )
+            continue
         for line_num, col_num, custom_snippet in hits:
             raw_line = lines[line_num - 1] if 1 <= line_num <= len(lines) else ""
             # Supressão só vale em comentário real: na própria linha ou em linha anterior que seja
