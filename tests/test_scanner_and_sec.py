@@ -127,6 +127,42 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
             code = main(["scan", str(Path(__file__).parent / "samples" / "flask_app" / "safe"), "--disable-rule", "CG-0088"])
         self.assertEqual(code, 0)
         self.assertIn("CG-0088", err.getvalue())
+    def test_pathological_python_does_not_crash_scan(self) -> None:
+        """RecursionError no ast.parse/checkers vira ScanError e não derruba o scan (nem os outros arquivos)."""
+        deep = "x = " + "+".join(["1"] * 60000) + "\n"
+        deep_attr = "x = a" + ".b" * 20000 + "\n"
+        res = CodeGuardScanner().scan_uploaded_files(
+            [("deep.py", deep.encode()), ("deep_attr.py", deep_attr.encode()), ("ok.py", b"eval(a)\n")]
+        )
+        self.assertTrue(any(f.file_path == "ok.py" for f in res.findings))
+        failed = {e.file_path for e in res.errors if e.error_type in ("AstParseError", "SyntaxError")}
+        self.assertEqual(failed, {"deep.py", "deep_attr.py"})
+
+    def test_failing_ast_checker_is_reported_not_raised(self) -> None:
+        from unittest import mock
+
+        from codeguard.core import ast_engine
+
+        def boom(tree, lines):
+            raise RuntimeError("falha simulada")
+
+        with mock.patch.dict(ast_engine.AST_CHECK_REGISTRY, {"command_injection": boom}):
+            res = CodeGuardScanner().scan_snippet("eval(a)\nos.system(c)\n", language="python")
+        self.assertTrue(any(e.error_type == "AstCheckError" for e in res.errors))
+        self.assertTrue(any(f.rule_id == "CG-005" for f in res.findings))
+
+    def test_sarif_uri_is_percent_encoded_and_markdown_code_span_is_safe(self) -> None:
+        import json
+
+        from codeguard.report.exporter import export_markdown, export_sarif
+
+        res = CodeGuardScanner().scan_uploaded_files([("app.py", b"eval(a)"), ("app.py", b"eval(b)")])
+        uris = [r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in json.loads(export_sarif(res))["runs"][0]["results"]]
+        self.assertEqual(uris, ["app.py", "app.py%20%282%29"])
+
+        res2 = CodeGuardScanner().scan_snippet("eval(`x`)\n", language="python")
+        md = export_markdown(res2)
+        self.assertIn("``eval(`x`)``", md)
 
     def test_zip_upload_and_zip_slip_protection(self) -> None:
         buf = io.BytesIO()

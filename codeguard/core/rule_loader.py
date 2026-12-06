@@ -187,6 +187,15 @@ def validate_rule_dict(data: dict[str, Any], source_file: Optional[str] = None) 
 
     if engine == "regex" and not pattern and not patterns:
         raise ValueError(f"Regra regex '{data['id']}'{loc} exige 'pattern' ou 'patterns'.")
+    if ast_check:
+        from codeguard.core.ast_engine import AST_CHECK_REGISTRY  # import tardio: evita ciclo no carregamento
+
+        if ast_check not in AST_CHECK_REGISTRY:
+            raise ValueError(
+                f"ast_check '{ast_check}' desconhecido na regra '{data['id']}'{loc}. "
+                f"Disponíveis: {', '.join(sorted(AST_CHECK_REGISTRY))}."
+            )
+
     if engine == "ast" and not ast_check:
         raise ValueError(f"Regra AST '{data['id']}'{loc} exige o campo 'ast_check'.")
     if engine == "hybrid" and (not ast_check or (not pattern and not patterns)):

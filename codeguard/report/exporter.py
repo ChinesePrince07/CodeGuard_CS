@@ -7,6 +7,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from codeguard import __version__
 from codeguard.core.models import ScanResult
@@ -201,16 +202,27 @@ def export_markdown(result: ScanResult) -> str:
             lines.extend(
                 [
                     f"### {idx}. [{f.severity.label_pt.upper()}] {f.rule_id} — {f.rule_name}",
-                    f"- **Local:** `{f.file_path}:{f.line}`",
+                    f"- **Local:** {_md_code(f'{f.file_path}:{f.line}')}",
                     f"- **Categoria:** {f.category} ({f.cwe})",
                     f"- **Problema:** {f.description}",
-                    f"- **Trecho:** `{f.snippet}`",
+                    f"- **Trecho:** {_md_code(f.snippet)}",
                     f"- **Recomendação:** {f.recommendation}",
                     "",
                 ]
             )
     lines.extend(["---", f"> **Nota de limitações:** {data['limitations_notice']}"])
     return "\n".join(lines)
+
+
+def _md_code(text: str) -> str:
+    """Code span Markdown seguro: usa delimitador com mais crases do que o maior trecho presente."""
+    longest = run = 0
+    for ch in text:
+        run = run + 1 if ch == "`" else 0
+        longest = max(longest, run)
+    fence = "`" * (longest + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
 
 
 def export_sarif(result: ScanResult) -> str:
@@ -242,7 +254,7 @@ def export_sarif(result: ScanResult) -> str:
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": f.file_path},
+                            "artifactLocation": {"uri": quote(f.file_path, safe="/:@")},
                             "region": {"startLine": f.line, "startColumn": f.column},
                         }
                     }
