@@ -99,6 +99,17 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
         self.assertEqual((py.findings, len(py.ignored_findings)), ([], 1))
         self.assertEqual((js.findings, len(js.ignored_findings)), ([], 1))
 
+    def test_upload_homonym_files_get_distinct_display_names(self) -> None:
+        res = CodeGuardScanner().scan_uploaded_files([("app.py", b"eval(a)"), ("app.py", b"eval(b)")])
+        self.assertEqual(res.scanned_files, ["app.py", "app.py (2)"])
+        self.assertEqual(sorted(f.file_path for f in res.findings), ["app.py", "app.py (2)"])
+
+    def test_upload_many_unsupported_files_do_not_trigger_too_many_files(self) -> None:
+        files = [(f"i{i}.png", b"x") for i in range(300)] + [("z.py", b"eval(a)")]
+        res = CodeGuardScanner().scan_uploaded_files(files)
+        self.assertFalse(any(e.error_type == "TooManyFiles" for e in res.errors))
+        self.assertTrue(any(f.file_path == "z.py" for f in res.findings))
+
     def test_zip_upload_and_zip_slip_protection(self) -> None:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:

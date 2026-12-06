@@ -327,6 +327,57 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
             filename="server.js",
         )
 
+    def test_cg_016_flask_config_subscript_and_update(self) -> None:
+        for vuln in (
+            'app.config["SESSION_COOKIE_SECURE"] = False',
+            "app.config['SESSION_COOKIE_HTTPONLY'] = False",
+            "app.config.update(SESSION_COOKIE_SECURE=False)",
+        ):
+            self.assertIn("CG-016", self._scan_only_rule("CG-016", vuln, "python", "a.py"), vuln)
+        for safe in (
+            'app.config["SESSION_COOKIE_SECURE"] = True',
+            "app.config.update(SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True)",
+        ):
+            self.assertNotIn("CG-016", self._scan_only_rule("CG-016", safe, "python", "a.py"), safe)
+
+    def test_cg_016_js_missing_httponly_or_secure(self) -> None:
+        for vuln in (
+            "res.cookie('sid', t, {httpOnly: true});",
+            "res.cookie('sid', t, {secure: true});",
+            "res.cookie('sid', t, {httpOnly: true, secure: false});",
+            "res.cookie('sid', t, {});",
+        ):
+            self.assertIn("CG-016", self._scan_only_rule("CG-016", vuln, "javascript", "a.js"), vuln)
+        for safe in (
+            "res.cookie('sid', t, {httpOnly: true, secure: true});",
+            "res.cookie('sid', t, {secure: true, httpOnly: true, sameSite: 'lax'});",
+        ):
+            self.assertNotIn("CG-016", self._scan_only_rule("CG-016", safe, "javascript", "a.js"), safe)
+
+    def test_cg_004_constant_concatenation_is_not_sql_injection(self) -> None:
+        for safe in ("q = 'SELECT * FROM t WHERE ' + 'a = 1'", "q = 'SELECT a ' 'FROM t'"):
+            self.assertNotIn("CG-004", self._scan_only_rule("CG-004", safe, "python", "a.py"), safe)
+        self.assertIn("CG-004", self._scan_only_rule("CG-004", "q = 'SELECT * FROM t WHERE a=' + x", "python", "a.py"))
+
+    def test_cg_006_and_cg_009_resolve_import_aliases(self) -> None:
+        cases = (
+            ("CG-006", "from subprocess import run\nrun(cmd, shell=True)"),
+            ("CG-006", "import subprocess as sp\nsp.run(cmd, shell=True)"),
+            ("CG-006", "from os import system\nsystem(cmd)"),
+            ("CG-009", "from pickle import loads\nloads(b)"),
+            ("CG-009", "import pickle as pk\npk.loads(b)"),
+            ("CG-009", "from yaml import load\nload(f)"),
+        )
+        for rid, code in cases:
+            self.assertIn(rid, self._scan_only_rule(rid, code, "python", "a.py"), code)
+        safe_cases = (
+            ("CG-006", "from subprocess import run\nrun(['ls'], shell=False)"),
+            ("CG-009", "from yaml import load, SafeLoader\nload(f, Loader=SafeLoader)"),
+            ("CG-009", "import yaml\nyaml.load(f, Loader=yaml.SafeLoader)"),
+        )
+        for rid, code in safe_cases:
+            self.assertNotIn(rid, self._scan_only_rule(rid, code, "python", "a.py"), code)
+
     def test_cg_017_insecure_jwt(self) -> None:
         self._assert_rule_behavior(
             "CG-017",

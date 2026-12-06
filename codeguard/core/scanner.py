@@ -241,21 +241,8 @@ class CodeGuardScanner:
         result = ScanResult()
         rules = self.active_rules()
 
-        if len(files) > self.config.max_files_count:
-            result.errors.append(
-                ScanError(
-                    file_path="<upload>",
-                    error_type="TooManyFiles",
-                    message=(
-                        f"Quantidade de arquivos ({len(files)}) excede o limite de "
-                        f"{self.config.max_files_count} arquivos por análise."
-                    ),
-                )
-            )
-            result.duration_ms = (time.perf_counter() - t0) * 1000
-            return result.finalize()
-
         processed_count = 0
+        name_counts: dict[str, int] = {}
         for filename, raw_bytes in files:
             if filename.lower().endswith(".zip"):
                 self._scan_zip_bytes(raw_bytes, filename, rules, result)
@@ -315,7 +302,11 @@ class CodeGuardScanner:
                 result.skipped_files.append({"file": filename, "reason": "Linguagem ou extensão não suportada"})
                 continue
             processed_count += 1
-            self._scan_single_text(text, filename, lang, rules, result)
+            # Nomes repetidos ganham sufixo de exibição (app.py, app.py (2)); a linguagem já foi
+            # detectada pelo nome original, então o sufixo não afeta a análise.
+            name_counts[filename] = name_counts.get(filename, 0) + 1
+            display_name = filename if name_counts[filename] == 1 else f"{filename} ({name_counts[filename]})"
+            self._scan_single_text(text, display_name, lang, rules, result)
         result.duration_ms = (time.perf_counter() - t0) * 1000
         return result.finalize()
 
