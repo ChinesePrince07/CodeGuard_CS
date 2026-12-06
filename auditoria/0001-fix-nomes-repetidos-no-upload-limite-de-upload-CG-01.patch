@@ -1,0 +1,357 @@
+From a08036368ad42a8326f6813f21b76bf5c4a6747e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 21:52:59 +0000
+Subject: [PATCH] fix: nomes repetidos no upload, limite de upload, CG-016
+ (Flask config e JS), CG-004 constante, aliases de import em CG-006/CG-009
+
+---
+ AGENTS.md                                     |   2 +-
+ README.md                                     |   2 +-
+ codeguard/core/ast_engine.py                  | 103 ++++++++++++++----
+ codeguard/core/scanner.py                     |  21 +---
+ .../rules/common/cg_016_insecure_cookie.yaml  |   4 +-
+ tests/test_rules.py                           |  51 +++++++++
+ tests/test_scanner_and_sec.py                 |  11 ++
+ 7 files changed, 156 insertions(+), 38 deletions(-)
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 2a83b99..6eb428b 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -12,7 +12,7 @@
+    - agents/change-checklist.md - checklist de PR/commit
+ 
+ 2. Comando obrigatório
+-   - pytest deve passar em todos os branches (78 testes atuais)
++   - pytest deve passar em todos os branches (84 testes atuais)
+    - ruff check . deve passar (lint)
+ 
+ 3. Regra de ouro
+diff --git a/README.md b/README.md
+index 970ad70..722e66f 100644
+--- a/README.md
++++ b/README.md
+@@ -246,7 +246,7 @@ Este projeto utiliza GitHub Actions para automação de testes, lint e build de
+ O workflow `.github/workflows/ci.yml` é acionado a cada push ou pull request no branch `main` e executa, em matriz Python **3.11 / 3.12 / 3.13**:
+ 
+ 1. **Lint** — `ruff check .` (erros de sintaxe, imports e nomes indefinidos)
+-2. **Testes** — `pytest -q` (78 testes unitários, de integração e de contrato)
++2. **Testes** — `pytest -q` (84 testes unitários, de integração e de contrato)
+ 3. **Benchmark** — `python -m codeguard.cli benchmark --min-precision 1.0 --min-recall 1.0` (quality gate: falha se precisão/recall caírem ou houver alerta nas versões seguras; precisão/recall contra os projetos gabaritados)
+ 4. **Build Docker** — constrói a imagem e, em push para `main`, publica no GitHub Container Registry (GHCR) nas tags `latest` e `${{ github.sha }}`
+ 
+diff --git a/codeguard/core/ast_engine.py b/codeguard/core/ast_engine.py
+index a9c83cd..6bc96ed 100644
+--- a/codeguard/core/ast_engine.py
++++ b/codeguard/core/ast_engine.py
+@@ -457,27 +457,47 @@ def _cookie_kw_value(keywords: list[ast.keyword], name: str) -> Optional[bool]:
+     return None
+ 
+ 
++_COOKIE_CONFIG_KEYS = {"SESSION_COOKIE_SECURE", "SESSION_COOKIE_HTTPONLY"}
++
++
++def _is_true_constant(node: ast.AST) -> bool:
++    return isinstance(node, ast.Constant) and node.value is True
++
++
+ def _check_insecure_cookie(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+-    """CG-016: Cookie sem httponly ou secure (Python; JS usa regex)."""
++    """CG-016: cookie sem httponly/secure (set_cookie e configuração de sessão do Flask; JS usa regex)."""
+     hits: list[tuple[int, int, Optional[str]]] = []
+     for node in ast.walk(tree):
+-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "set_cookie":
+-            http = _cookie_kw_value(node.keywords, "httponly")
+-            sec = _cookie_kw_value(node.keywords, "secure")
+-            if http is not True or sec is not True:
+-                hits.append((node.lineno, node.col_offset + 1, None))
++        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
++            if node.func.attr == "set_cookie":
++                http = _cookie_kw_value(node.keywords, "httponly")
++                sec = _cookie_kw_value(node.keywords, "secure")
++                if http is not True or sec is not True:
++                    hits.append((node.lineno, node.col_offset + 1, None))
++            elif node.func.attr in ("update", "from_mapping") and _dotted_name(node.func.value).endswith("config"):
++                bad = any(kw.arg in _COOKIE_CONFIG_KEYS and not _is_true_constant(kw.value) for kw in node.keywords)
++                for arg in node.args:
++                    if isinstance(arg, ast.Dict):
++                        for key, val in zip(arg.keys, arg.values):
++                            if (
++                                isinstance(key, ast.Constant)
++                                and key.value in _COOKIE_CONFIG_KEYS
++                                and not _is_true_constant(val)
++                            ):
++                                bad = True
++                if bad:
++                    hits.append((node.lineno, node.col_offset + 1, None))
+         elif isinstance(node, ast.Assign):
+             for target in node.targets:
+-                if isinstance(target, ast.Name) and target.id in (
+-                    "SESSION_COOKIE_SECURE",
+-                    "SESSION_COOKIE_HTTPONLY",
+-                ):
+-                    if not (
+-                        isinstance(node.value, ast.Constant)
+-                        and isinstance(node.value.value, bool)
+-                        and node.value.value is True
+-                    ):
+-                        hits.append((node.lineno, node.col_offset + 1, None))
++                name = ""
++                if isinstance(target, ast.Name):
++                    name = target.id
++                elif isinstance(target, ast.Attribute):
++                    name = target.attr
++                elif isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
++                    name = str(target.slice.value)
++                if name in _COOKIE_CONFIG_KEYS and not _is_true_constant(node.value):
++                    hits.append((node.lineno, node.col_offset + 1, None))
+     return hits
+ 
+ 
+@@ -504,6 +524,17 @@ def _first_sql_literal(node: ast.AST) -> bool:
+     return False
+ 
+ 
++def _is_dynamic(node: ast.AST) -> bool:
++    """True se a expressão não for apenas texto/número literal (ou tupla/lista de literais)."""
++    if isinstance(node, ast.Constant):
++        return False
++    if isinstance(node, (ast.Tuple, ast.List)):
++        return any(_is_dynamic(e) for e in node.elts)
++    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
++        return _is_dynamic(node.left) or _is_dynamic(node.right)
++    return True
++
++
+ def _check_sql_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+     """CG-004: SQL montado por interpolar/concatenar variáveis (f-string, +, %, .format)."""
+     hits: list[tuple[int, int, Optional[str]]] = []
+@@ -525,13 +556,13 @@ def _check_sql_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int
+ 
+         # Concatenação: "SQL..." + var  (lado esquerdo é literal SQL)
+         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+-            if _first_sql_literal(node.left):
++            if _first_sql_literal(node.left) and _is_dynamic(node.right):
+                 add(node)
+                 continue
+ 
+         # Operador %: "SQL..." % var
+         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+-            if _first_sql_literal(node.left):
++            if _first_sql_literal(node.left) and _is_dynamic(node.right):
+                 add(node)
+                 continue
+ 
+@@ -541,6 +572,7 @@ def _check_sql_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int
+             and isinstance(node.func, ast.Attribute)
+             and node.func.attr == "format"
+             and _first_sql_literal(node.func.value)
++            and any(_is_dynamic(a) for a in list(node.args) + [k.value for k in node.keywords])
+         ):
+             add(node)
+             continue
+@@ -560,16 +592,46 @@ def _dotted_name(node: ast.AST) -> str:
+     return ""
+ 
+ 
++def _import_map(tree: ast.AST) -> dict[str, str]:
++    """Mapeia nome local -> nome qualificado a partir de import/from-import (inclui 'as')."""
++    mapping: dict[str, str] = {}
++    for node in ast.walk(tree):
++        if isinstance(node, ast.Import):
++            for alias in node.names:
++                if alias.asname:
++                    mapping[alias.asname] = alias.name
++                else:
++                    top = alias.name.split(".")[0]
++                    mapping[top] = top
++        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
++            for alias in node.names:
++                mapping[alias.asname or alias.name] = f"{node.module}.{alias.name}"
++    return mapping
++
++
++def _resolved_name(func: ast.AST, imports: dict[str, str]) -> str:
++    """Nome pontilhado da chamada com o primeiro componente resolvido pelos imports."""
++    dotted = _dotted_name(func)
++    if not dotted:
++        return ""
++    first, _, rest = dotted.partition(".")
++    if first in imports:
++        base = imports[first]
++        return f"{base}.{rest}" if rest else base
++    return dotted
++
++
+ _SUBPROCESS_FUNCS = {"run", "Popen", "call", "check_call", "check_output"}
+ 
+ 
+ def _check_command_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+     """CG-006: os.system/os.popen e subprocess.* com shell=True (em qualquer linha da chamada)."""
+     hits: list[tuple[int, int, Optional[str]]] = []
++    imports = _import_map(tree)
+     for node in ast.walk(tree):
+         if not isinstance(node, ast.Call):
+             continue
+-        name = _dotted_name(node.func)
++        name = _resolved_name(node.func, imports)
+         if name in ("os.system", "os.popen"):
+             hits.append((node.lineno, node.col_offset + 1, None))
+             continue
+@@ -597,10 +659,11 @@ def _loader_name(node: ast.AST) -> str:
+ def _check_unsafe_deserialization(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+     """CG-009: pickle/cPickle/marshal/dill.load(s), yaml.unsafe_load e yaml.load sem SafeLoader."""
+     hits: list[tuple[int, int, Optional[str]]] = []
++    imports = _import_map(tree)
+     for node in ast.walk(tree):
+         if not isinstance(node, ast.Call):
+             continue
+-        module, _, func = _dotted_name(node.func).rpartition(".")
++        module, _, func = _resolved_name(node.func, imports).rpartition(".")
+         if module in _PICKLE_LIKE_MODULES and func in ("load", "loads"):
+             hits.append((node.lineno, node.col_offset + 1, None))
+         elif module == "yaml" and func in ("unsafe_load", "unsafe_load_all"):
+diff --git a/codeguard/core/scanner.py b/codeguard/core/scanner.py
+index d5afd7c..6df3a57 100644
+--- a/codeguard/core/scanner.py
++++ b/codeguard/core/scanner.py
+@@ -241,21 +241,8 @@ class CodeGuardScanner:
+         result = ScanResult()
+         rules = self.active_rules()
+ 
+-        if len(files) > self.config.max_files_count:
+-            result.errors.append(
+-                ScanError(
+-                    file_path="<upload>",
+-                    error_type="TooManyFiles",
+-                    message=(
+-                        f"Quantidade de arquivos ({len(files)}) excede o limite de "
+-                        f"{self.config.max_files_count} arquivos por análise."
+-                    ),
+-                )
+-            )
+-            result.duration_ms = (time.perf_counter() - t0) * 1000
+-            return result.finalize()
+-
+         processed_count = 0
++        name_counts: dict[str, int] = {}
+         for filename, raw_bytes in files:
+             if filename.lower().endswith(".zip"):
+                 self._scan_zip_bytes(raw_bytes, filename, rules, result)
+@@ -315,7 +302,11 @@ class CodeGuardScanner:
+                 result.skipped_files.append({"file": filename, "reason": "Linguagem ou extensão não suportada"})
+                 continue
+             processed_count += 1
+-            self._scan_single_text(text, filename, lang, rules, result)
++            # Nomes repetidos ganham sufixo de exibição (app.py, app.py (2)); a linguagem já foi
++            # detectada pelo nome original, então o sufixo não afeta a análise.
++            name_counts[filename] = name_counts.get(filename, 0) + 1
++            display_name = filename if name_counts[filename] == 1 else f"{filename} ({name_counts[filename]})"
++            self._scan_single_text(text, display_name, lang, rules, result)
+         result.duration_ms = (time.perf_counter() - t0) * 1000
+         return result.finalize()
+ 
+diff --git a/codeguard/rules/common/cg_016_insecure_cookie.yaml b/codeguard/rules/common/cg_016_insecure_cookie.yaml
+index 0e13e7e..f67e190 100644
+--- a/codeguard/rules/common/cg_016_insecure_cookie.yaml
++++ b/codeguard/rules/common/cg_016_insecure_cookie.yaml
+@@ -8,9 +8,11 @@ phase: Completa
+ engine: hybrid
+ ast_check: insecure_cookie
+ # Padrões JavaScript (em Python a deteccao e feita pelo checker AST insecure_cookie).
++# Objeto de opcoes so e avaliado quando fecha na mesma linha (multilinha nao gera falso positivo).
+ patterns: |
+   \bres\.cookie\s*\(\s*['"][^'"]+['"]\s*,\s*[^,)]+\s*\)
+-  \bres\.cookie\s*\([^,]+,[^,]+,\s*\{[^}]*\b(?:httpOnly|secure)\s*:\s*false\b
++  \bres\.cookie\s*\((?:[^(){}]|\([^()]*\))+,\s*\{(?=[^}]*\})(?![^}]*\bhttpOnly\s*:\s*true\b)
++  \bres\.cookie\s*\((?:[^(){}]|\([^()]*\))+,\s*\{(?=[^}]*\})(?![^}]*\bsecure\s*:\s*true\b)
+ description: Cookies sensíveis sem HttpOnly podem ser roubados via JavaScript em falhas XSS, e cookies sem Secure podem trafegar em texto claro por conexões HTTP não criptografadas.
+ recommendation: Defina sempre Secure=True, HttpOnly=True e SameSite='Lax' ou 'Strict' ao criar cookies de sessão ou autenticação.
+ bad_example: 'resp.set_cookie("session_id", token)'
+diff --git a/tests/test_rules.py b/tests/test_rules.py
+index f9905ae..c3be6ce 100644
+--- a/tests/test_rules.py
++++ b/tests/test_rules.py
+@@ -327,6 +327,57 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
+             filename="server.js",
+         )
+ 
++    def test_cg_016_flask_config_subscript_and_update(self) -> None:
++        for vuln in (
++            'app.config["SESSION_COOKIE_SECURE"] = False',
++            "app.config['SESSION_COOKIE_HTTPONLY'] = False",
++            "app.config.update(SESSION_COOKIE_SECURE=False)",
++        ):
++            self.assertIn("CG-016", self._scan_only_rule("CG-016", vuln, "python", "a.py"), vuln)
++        for safe in (
++            'app.config["SESSION_COOKIE_SECURE"] = True',
++            "app.config.update(SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True)",
++        ):
++            self.assertNotIn("CG-016", self._scan_only_rule("CG-016", safe, "python", "a.py"), safe)
++
++    def test_cg_016_js_missing_httponly_or_secure(self) -> None:
++        for vuln in (
++            "res.cookie('sid', t, {httpOnly: true});",
++            "res.cookie('sid', t, {secure: true});",
++            "res.cookie('sid', t, {httpOnly: true, secure: false});",
++            "res.cookie('sid', t, {});",
++        ):
++            self.assertIn("CG-016", self._scan_only_rule("CG-016", vuln, "javascript", "a.js"), vuln)
++        for safe in (
++            "res.cookie('sid', t, {httpOnly: true, secure: true});",
++            "res.cookie('sid', t, {secure: true, httpOnly: true, sameSite: 'lax'});",
++        ):
++            self.assertNotIn("CG-016", self._scan_only_rule("CG-016", safe, "javascript", "a.js"), safe)
++
++    def test_cg_004_constant_concatenation_is_not_sql_injection(self) -> None:
++        for safe in ("q = 'SELECT * FROM t WHERE ' + 'a = 1'", "q = 'SELECT a ' 'FROM t'"):
++            self.assertNotIn("CG-004", self._scan_only_rule("CG-004", safe, "python", "a.py"), safe)
++        self.assertIn("CG-004", self._scan_only_rule("CG-004", "q = 'SELECT * FROM t WHERE a=' + x", "python", "a.py"))
++
++    def test_cg_006_and_cg_009_resolve_import_aliases(self) -> None:
++        cases = (
++            ("CG-006", "from subprocess import run\nrun(cmd, shell=True)"),
++            ("CG-006", "import subprocess as sp\nsp.run(cmd, shell=True)"),
++            ("CG-006", "from os import system\nsystem(cmd)"),
++            ("CG-009", "from pickle import loads\nloads(b)"),
++            ("CG-009", "import pickle as pk\npk.loads(b)"),
++            ("CG-009", "from yaml import load\nload(f)"),
++        )
++        for rid, code in cases:
++            self.assertIn(rid, self._scan_only_rule(rid, code, "python", "a.py"), code)
++        safe_cases = (
++            ("CG-006", "from subprocess import run\nrun(['ls'], shell=False)"),
++            ("CG-009", "from yaml import load, SafeLoader\nload(f, Loader=SafeLoader)"),
++            ("CG-009", "import yaml\nyaml.load(f, Loader=yaml.SafeLoader)"),
++        )
++        for rid, code in safe_cases:
++            self.assertNotIn(rid, self._scan_only_rule(rid, code, "python", "a.py"), code)
++
+     def test_cg_017_insecure_jwt(self) -> None:
+         self._assert_rule_behavior(
+             "CG-017",
+diff --git a/tests/test_scanner_and_sec.py b/tests/test_scanner_and_sec.py
+index d5b8783..1f3a1b1 100644
+--- a/tests/test_scanner_and_sec.py
++++ b/tests/test_scanner_and_sec.py
+@@ -99,6 +99,17 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
+         self.assertEqual((py.findings, len(py.ignored_findings)), ([], 1))
+         self.assertEqual((js.findings, len(js.ignored_findings)), ([], 1))
+ 
++    def test_upload_homonym_files_get_distinct_display_names(self) -> None:
++        res = CodeGuardScanner().scan_uploaded_files([("app.py", b"eval(a)"), ("app.py", b"eval(b)")])
++        self.assertEqual(res.scanned_files, ["app.py", "app.py (2)"])
++        self.assertEqual(sorted(f.file_path for f in res.findings), ["app.py", "app.py (2)"])
++
++    def test_upload_many_unsupported_files_do_not_trigger_too_many_files(self) -> None:
++        files = [(f"i{i}.png", b"x") for i in range(300)] + [("z.py", b"eval(a)")]
++        res = CodeGuardScanner().scan_uploaded_files(files)
++        self.assertFalse(any(e.error_type == "TooManyFiles" for e in res.errors))
++        self.assertTrue(any(f.file_path == "z.py" for f in res.findings))
++
+     def test_zip_upload_and_zip_slip_protection(self) -> None:
+         buf = io.BytesIO()
+         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+-- 
+2.43.0
+
