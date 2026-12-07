@@ -324,7 +324,11 @@ def main() -> None:
         "O código analisado nunca é executado."
     )
 
-    all_rules = load_rules()
+    try:
+        all_rules = load_rules()
+    except ValueError as exc:
+        st.error(f"Erro ao carregar regras de segurança: {exc}")
+        st.stop()
 
     # Barra lateral de configurações (RF-17, RF-34, RF-35, Módulo I)
     with st.sidebar:

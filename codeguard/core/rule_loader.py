@@ -147,12 +147,16 @@ def _fallback_parse_yaml(content: str) -> dict[str, Any]:
     return result
 
 
-def parse_yaml_text(content: str) -> dict[str, Any]:
+def parse_yaml_text(content: str, source_file: Optional[str] = None) -> dict[str, Any]:
     """Lê texto YAML usando PyYAML quando instalado ou o parser nativo do CodeGuard."""
+    loc = f" em {source_file}" if source_file else ""
     if HAS_PYYAML and yaml is not None:
-        loaded = yaml.safe_load(content)
+        try:
+            loaded = yaml.safe_load(content)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"YAML inválido{loc}: {exc}") from exc
         if not isinstance(loaded, dict):
-            raise ValueError("O arquivo YAML da regra deve conter um mapeamento chave-valor na raiz.")
+            raise ValueError(f"YAML inválido{loc}: o arquivo deve conter um mapeamento chave-valor na raiz.")
         return loaded
     return _fallback_parse_yaml(content)
 
@@ -200,7 +204,6 @@ def validate_rule_dict(data: dict[str, Any], source_file: Optional[str] = None) 
         raise ValueError(f"Regra AST '{data['id']}'{loc} exige o campo 'ast_check'.")
     if engine == "hybrid" and (not ast_check or (not pattern and not patterns)):
         raise ValueError(f"Regra híbrida '{data['id']}'{loc} exige 'ast_check' e ao menos um padrão regex.")
-
     # Compila previamente as expressões regulares para detectar erro de sintaxe no carregamento
     for regex_str in ([pattern] if pattern else []) + patterns:
         try:
@@ -259,7 +262,7 @@ def load_rules(rules_dir: Optional[Path | str] = None, include_disabled: bool = 
     rules_by_id: dict[str, Rule] = {}
     for file_path in yaml_files:
         content = file_path.read_text(encoding="utf-8")
-        raw_data = parse_yaml_text(content)
+        raw_data = parse_yaml_text(content, source_file=str(file_path))
         rule = validate_rule_dict(raw_data, source_file=str(file_path))
         if rule.id in rules_by_id:
             raise ValueError(
