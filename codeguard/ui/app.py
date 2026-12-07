@@ -48,8 +48,7 @@ def buscar_usuario():
     conn = sqlite3.connect("usuarios.db")
     cursor = conn.cursor()
     cursor.execute(f"SELECT id, email FROM users WHERE username = '{nome}'")
-    html = f"<h2>Resultados para {nome}</h2>"
-    return render_template_string(html)
+    return render_template_string(f"<h2>Resultados para {nome}</h2>")
 
 @app.route("/admin/diagnostico")
 def diagnostico():
