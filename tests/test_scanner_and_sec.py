@@ -160,7 +160,7 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
         uris = [r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in json.loads(export_sarif(res))["runs"][0]["results"]]
         self.assertEqual(uris, ["app.py", "app.py%20%282%29"])
 
-        res2 = CodeGuardScanner().scan_snippet("eval(`x`)\n", language="python")
+        res2 = CodeGuardScanner().scan_snippet("eval(`x`)\n", language="javascript")
         md = export_markdown(res2)
         self.assertIn("``eval(`x`)``", md)
 

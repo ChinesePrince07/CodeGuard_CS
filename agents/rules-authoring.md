@@ -37,7 +37,10 @@ phase: MVP
 ```
 
 Para regras AST, troque `pattern` por `ast_check` com o identificador suportado
-pelo `ast_engine.py` (`AST_CHECK_REGISTRY`).
+pelo `ast_engine.py` (`AST_CHECK_REGISTRY`): `sql_injection`, `dynamic_exec`,
+`command_injection`, `unsafe_deserialization`, `unprotected_route`, `idor_route`,
+`unvalidated_input`, `insecure_cookie`, `exposed_exception`, `sensitive_log` ou
+`unvalidated_upload`.
 
 ### Regras `hybrid`: atenção
 

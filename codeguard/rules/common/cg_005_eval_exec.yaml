@@ -5,11 +5,14 @@ severity: critical
 category: A03:2021 - Injection
 cwe: CWE-95
 phase: MVP
-engine: regex
+engine: hybrid
+ast_check: dynamic_exec
+# Padrões JavaScript (em Python a detecção é feita pelo checker AST dynamic_exec).
 patterns:
-  - '(?<![.\w])(?:eval|exec)\s*\('
+  - '(?<![.\w])eval\s*\('
   - '\bnew\s+Function\s*\('
-description: Funções como eval(), exec() e new Function() interpretam texto como código executável. Se receberem entrada controlada pelo usuário, permitem execução remota de código arbitrário (RCE).
+  - '\b(?:setTimeout|setInterval)\s*\(\s*(?:["''`])[^"''`)]*(?:["''`])\s*\+'
+description: Funções como eval(), exec(), new Function() e setTimeout/setInterval com strings concatenadas interpretam texto como código executável. Se receberem entrada controlada pelo usuário, permitem execução remota de código arbitrário (RCE).
 recommendation: Substitua eval/exec por parsers seguros de dados (json.loads, JSON.parse, ast.literal_eval) ou mapeamento explícito de operações permitidas.
 bad_example: 'result = eval(user_expression)'
 good_example: 'result = ast.literal_eval(user_expression)'

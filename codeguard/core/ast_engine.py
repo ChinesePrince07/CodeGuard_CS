@@ -719,27 +719,49 @@ def _check_insecure_cookie(tree: ast.AST, lines: list[str]) -> list[tuple[int, i
     return hits
 
 
-def _sql_starts(value: str) -> bool:
-    """True se o texto (apenas as primeiras letras, ignorando aspas) começa com um comando SQL."""
-    if not isinstance(value, str):
-        return False
+_SQL_SHAPE = re.compile(
+    r"^\s*(select\b.+\bfrom\b|insert\s+into\b|update\s+\S+\s+set\b|delete\s+from\b|with\b.+\bselect\b)",
+    re.I | re.S,
+)
+
+
+def _strip_quotes(value: str) -> str:
     t = value.strip()
     if len(t) >= 2 and t[0] in ("'", '"') and t[-1] == t[0]:
-        t = t[1:-1].strip()
-    return t.upper().startswith(("SELECT", "INSERT", "UPDATE", "DELETE"))
+        return t[1:-1]
+    return value
 
 
-def _first_sql_literal(node: ast.AST) -> bool:
-    """True se o primeiro literal de string do nó (ou JoinedStr) começa com um comando SQL."""
+def _static_sql_text(node: ast.AST) -> str:
+    """Reconstrói o texto estático de uma expressão SQL substituindo partes dinâmicas por '?'."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return _sql_starts(node.value)
+        return _strip_quotes(node.value)
     if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
         for val in node.values:
             if isinstance(val, ast.Constant) and isinstance(val.value, str):
-                return _sql_starts(val.value)
-            if isinstance(val, ast.FormattedValue):
-                break
-    return False
+                parts.append(val.value)
+            elif isinstance(val, ast.FormattedValue):
+                parts.append("?")
+        return "".join(parts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+        if isinstance(node.left, ast.Constant) and isinstance(node.left.value, str):
+            return _strip_quotes(node.left.value) + "?"
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+        and isinstance(node.func.value, ast.Constant)
+        and isinstance(node.func.value.value, str)
+    ):
+        return _strip_quotes(node.func.value.value) + "?"
+    return ""
+
+
+def _has_sql_shape(node: ast.AST) -> bool:
+    """True se o texto estático reconstruído da expressão tiver forma estrutural de SQL."""
+    text = _static_sql_text(node)
+    return bool(text and _SQL_SHAPE.match(text))
 
 
 def _is_dynamic(node: ast.AST) -> bool:
@@ -773,22 +795,22 @@ def _check_sql_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int
             hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
 
     for node in ast.walk(tree):
-        # f-string (JoinedStr) que começa com SQL e interpola variavel
+        # f-string (JoinedStr) com forma SQL e parte dinâmica interpolada
         if isinstance(node, ast.JoinedStr):
             has_interp = any(isinstance(v, ast.FormattedValue) for v in node.values)
-            if has_interp and _first_sql_literal(node):
+            if has_interp and _has_sql_shape(node):
                 add(node)
                 continue
 
-        # Concatenação: "SQL..." + var  (lado esquerdo é literal SQL)
+        # Concatenação: "SQL..." + var  (lado esquerdo com forma SQL)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            if _first_sql_literal(node.left) and _is_dynamic(node.right):
+            if _has_sql_shape(node) and _is_dynamic(node.right):
                 add(node)
                 continue
 
         # Operador %: "SQL..." % var
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
-            if _first_sql_literal(node.left) and _is_dynamic(node.right):
+            if _has_sql_shape(node) and _is_dynamic(node.right):
                 add(node)
                 continue
 
@@ -797,7 +819,7 @@ def _check_sql_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "format"
-            and _first_sql_literal(node.func.value)
+            and _has_sql_shape(node)
             and any(_is_dynamic(a) for a in list(node.args) + [k.value for k in node.keywords])
         ):
             add(node)
@@ -847,25 +869,52 @@ def _resolved_name(func: ast.AST, imports: dict[str, str]) -> str:
     return dotted
 
 
-_SUBPROCESS_FUNCS = {"run", "Popen", "call", "check_call", "check_output"}
+_DYNAMIC_EXEC_FUNCS = {"eval", "exec", "builtins.eval", "builtins.exec"}
 
 
-def _check_command_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
-    """CG-006: os.system/os.popen e subprocess.* com shell=True (em qualquer linha da chamada)."""
+def _check_dynamic_exec(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-005: Detecta chamadas a eval/exec/builtins.eval/builtins.exec com argumento dinâmico."""
     hits: list[tuple[int, int, Optional[str]]] = []
     imports = _import_map(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         name = _resolved_name(node.func, imports)
-        if name in ("os.system", "os.popen"):
+        if name not in _DYNAMIC_EXEC_FUNCS:
+            continue
+        if not node.args:
+            continue
+        if isinstance(node.args[0], ast.Constant):
+            continue
+        hits.append((node.lineno, node.col_offset + 1, None))
+    return hits
+
+
+_SUBPROCESS_SHELL_OPT_FUNCS = {"run", "Popen", "call", "check_call", "check_output"}
+_SUBPROCESS_ALWAYS_SHELL_FUNCS = {"getoutput", "getstatusoutput"}
+
+
+def _check_command_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
+    """CG-006: os.system/os.popen, getoutput, create_subprocess_shell e subprocess.* com shell != False."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    imports = _import_map(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _resolved_name(node.func, imports)
+        if name in ("os.system", "os.popen", "asyncio.create_subprocess_shell"):
             hits.append((node.lineno, node.col_offset + 1, None))
             continue
         prefix, _, func = name.rpartition(".")
-        if prefix == "subprocess" and func in _SUBPROCESS_FUNCS:
+        if prefix == "subprocess" and func in _SUBPROCESS_ALWAYS_SHELL_FUNCS:
+            hits.append((node.lineno, node.col_offset + 1, None))
+            continue
+        if prefix == "subprocess" and func in _SUBPROCESS_SHELL_OPT_FUNCS:
             for kw in node.keywords:
-                if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
-                    hits.append((node.lineno, node.col_offset + 1, None))
+                if kw.arg == "shell":
+                    is_explicit_false = isinstance(kw.value, ast.Constant) and kw.value.value is False
+                    if not is_explicit_false:
+                        hits.append((node.lineno, node.col_offset + 1, None))
                     break
     return hits
 
@@ -964,6 +1013,7 @@ AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int
     "unvalidated_upload": _check_unvalidated_uploads,
     "insecure_cookie": _check_insecure_cookie,
     "sql_injection": _check_sql_injection,
+    "dynamic_exec": _check_dynamic_exec,
     "command_injection": _check_command_injection,
     "unsafe_deserialization": _check_unsafe_deserialization,
     "sensitive_log": _check_sensitive_log,
