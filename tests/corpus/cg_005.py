@@ -62,4 +62,56 @@ CASES: list[Case] = [
         const match = re.exec("abcdef");
         """,
     ),
+    # --- Etapa 5: execução dinâmica via AST (Python) e setTimeout dinâmico (JS) ---
+    pos(
+        "CG-005",
+        "python",
+        "chamada dinâmica via builtins.eval com entrada variável",
+        """
+        import builtins
+
+        def calcular(user_expr):
+            return builtins.eval(user_expr)
+        """,
+    ),
+    pos(
+        "CG-005",
+        "python",
+        "chamadas dinâmicas diretas a eval e exec com variável",
+        """
+        def rodar(expr, code):
+            res = eval(expr)
+            exec(code)
+            return res
+        """,
+    ),
+    pos(
+        "CG-005",
+        "javascript",
+        "setTimeout recebendo string concatenada dinamicamente",
+        """
+        function agendar(x) {
+            setTimeout("alert(" + x + ")", 100);
+        }
+        """,
+    ),
+    neg(
+        "CG-005",
+        "python",
+        "texto literal contendo 'eval(' não dispara alerta",
+        """
+        def aviso():
+            s = "use eval( carefully"
+            return s
+        """,
+    ),
+    neg(
+        "CG-005",
+        "python",
+        "eval com argumento estático constante não é execução dinâmica",
+        """
+        def constante():
+            return eval("1 + 1")
+        """,
+    ),
 ]

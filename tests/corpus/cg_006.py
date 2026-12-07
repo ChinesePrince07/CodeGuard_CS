@@ -67,4 +67,86 @@ CASES: list[Case] = [
         execFile("/bin/ls", ["-la"]);
         """,
     ),
+    # --- Etapa 5: shell variável, getoutput, create_subprocess_shell e spawn shell: true ---
+    pos(
+        "CG-006",
+        "python",
+        "subprocess.run com shell controlado por variável (não-False)",
+        """
+        import subprocess
+
+        def executar(cmd, flag):
+            return subprocess.run(cmd, shell=flag)
+        """,
+    ),
+    pos(
+        "CG-006",
+        "python",
+        "subprocess.getoutput e subprocess.getstatusoutput sempre invocam shell",
+        """
+        import subprocess
+
+        def inspecionar(cmd):
+            a = subprocess.getoutput(cmd)
+            b = subprocess.getstatusoutput(cmd)
+            return a, b
+        """,
+    ),
+    pos(
+        "CG-006",
+        "python",
+        "asyncio.create_subprocess_shell executa comando via shell",
+        """
+        import asyncio
+
+        async def rodar(cmd):
+            return await asyncio.create_subprocess_shell(cmd)
+        """,
+    ),
+    pos(
+        "CG-006",
+        "javascript",
+        "spawn e spawnSync com opção shell: true",
+        """
+        const { spawn, spawnSync } = require("child_process");
+
+        function rodar(cmd) {
+            spawn(cmd, { shell: true });
+            spawnSync(cmd, { shell: true });
+        }
+        """,
+    ),
+    neg(
+        "CG-006",
+        "python",
+        "subprocess.run com lista de argumentos e shell=False explícito",
+        """
+        import subprocess
+
+        def listar():
+            return subprocess.run(["ls", "-la"], shell=False)
+        """,
+    ),
+    neg(
+        "CG-006",
+        "javascript",
+        "execFile em Node.js sem shell",
+        """
+        const { execFile } = require("child_process");
+
+        function listar(cb) {
+            execFile("ls", ["-la"], cb);
+        }
+        """,
+    ),
+    neg(
+        "CG-006",
+        "javascript",
+        "método .exec() de expressão regular não é execução de comando",
+        """
+        function casar(texto) {
+            return /a(b)/.exec(texto);
+        }
+        """,
+    ),
 ]

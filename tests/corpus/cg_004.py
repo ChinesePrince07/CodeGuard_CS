@@ -61,4 +61,66 @@ CASES: list[Case] = [
         x = 1
         """,
     ),
+    # --- Etapa 5: forma estrutural SQL (Python) e concatenação com + (JavaScript) ---
+    pos(
+        "CG-004",
+        "javascript",
+        "concatenação SQL com aspas simples e operador +",
+        """
+        function buscar(db, id) {
+            return db.query('SELECT * FROM users WHERE id = ' + id);
+        }
+        """,
+    ),
+    pos(
+        "CG-004",
+        "javascript",
+        "concatenação SQL com aspas duplas e operador +",
+        """
+        function remover(db, tok) {
+            return db.query("DELETE FROM sessions WHERE token = " + tok);
+        }
+        """,
+    ),
+    pos(
+        "CG-004",
+        "python",
+        "CTE (WITH ... SELECT) montada por f-string com variável",
+        """
+        def consultar(cur, a):
+            q = f"WITH x AS (SELECT 1) SELECT * FROM x WHERE a={a}"
+            cur.execute(q)
+        """,
+    ),
+    neg(
+        "CG-004",
+        "python",
+        "frases em inglês iniciadas por select, update ou delete não são SQL",
+        """
+        def mensagens(x, nome, n):
+            msg1 = f"select an option {x}"
+            msg2 = f"Update your profile, {nome}"
+            print(f"Delete {n} files?")
+            return msg1, msg2
+        """,
+    ),
+    neg(
+        "CG-004",
+        "python",
+        "consulta SQL parametrizada com placeholder ? em Python",
+        """
+        def buscar_seguro(cur, n):
+            cur.execute("SELECT * FROM users WHERE id = ?", (n,))
+        """,
+    ),
+    neg(
+        "CG-004",
+        "javascript",
+        "consulta SQL parametrizada com placeholder ? em JavaScript",
+        """
+        function buscarSeguro(db, id) {
+            return db.query("SELECT * FROM users WHERE id = ?", [id]);
+        }
+        """,
+    ),
 ]
