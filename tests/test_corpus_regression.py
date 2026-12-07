@@ -454,6 +454,99 @@ CASES: list[tuple[str, str, str, bool, str]] = [
     (
         "CG-014",
         "python",
+        "CG-014 pos: FastAPI com Depends(get_current_user) sem checagem de dono",
+        True,
+        """
+        from fastapi import Depends, FastAPI
+        app = FastAPI()
+
+        @app.get("/docs/{doc_id}")
+        async def ver_doc(doc_id: int, user=Depends(get_current_user)):
+            return await Doc.get(doc_id)
+        """,
+    ),
+    (
+        "CG-014",
+        "python",
+        "CG-014 pos: literal 'current_user' não configura checagem de dono",
+        True,
+        """
+        from flask import Flask
+        app = Flask(__name__)
+
+        @app.route("/itens/<int:id>")
+        def ver_item(id):
+            x = 'current_user'
+            return Model.query.get(id)
+        """,
+    ),
+    (
+        "CG-014",
+        "python",
+        "CG-014 pos: log.info(current_user.name) não autoriza acesso ao recurso",
+        True,
+        """
+        from flask import Flask
+        from flask_login import current_user, login_required
+        app = Flask(__name__)
+
+        @app.route("/itens/<int:id>")
+        @login_required
+        def ver_item(id):
+            log.info(current_user.name)
+            return Model.query.get(id)
+        """,
+    ),
+    (
+        "CG-014",
+        "python",
+        "CG-014 neg: filter_by inclui owner_id=current_user.id",
+        False,
+        """
+        from flask import Flask
+        from flask_login import current_user, login_required
+        app = Flask(__name__)
+
+        @app.route("/pedidos/<int:id>")
+        @login_required
+        def ver_pedido(id):
+            return Pedido.query.filter_by(id=id, owner_id=current_user.id).first()
+        """,
+    ),
+    (
+        "CG-014",
+        "python",
+        "CG-014 neg: comparação explícita com user.id e raise HTTPException(403)",
+        False,
+        """
+        from fastapi import Depends, FastAPI, HTTPException
+        app = FastAPI()
+
+        @app.get("/docs/{doc_id}")
+        async def ver_doc(doc_id: int, user=Depends(get_current_user)):
+            doc = await Doc.get(doc_id)
+            if doc.owner_id != user.id:
+                raise HTTPException(403)
+            return doc
+        """,
+    ),
+    (
+        "CG-014",
+        "python",
+        "CG-014 neg: rota com parâmetro doc_id sem consulta a dados",
+        False,
+        """
+        from fastapi import FastAPI
+        app = FastAPI()
+
+        @app.get("/preview/{doc_id}")
+        def preview_id(doc_id: int):
+            return {"doc_id": doc_id, "status": "ok"}
+        """,
+    ),
+    (
+        "CG-014",
+        "python",
         "CG-014 pos: rota Flask busca por user_id sem checar dono",
         True,
         """
@@ -545,6 +638,106 @@ CASES: list[tuple[str, str, str, bool, str]] = [
     # =========================================================================
     # CG-015: Falta de validação de entrada
     # =========================================================================
+    (
+        "CG-015",
+        "python",
+        "CG-015 pos: print(n) não deve enganar validação por substring 'int('",
+        True,
+        """
+        from flask import request
+
+        def buscar():
+            n = request.args['n']
+            print(n)
+            return db.get(n)
+        """,
+    ),
+    (
+        "CG-015",
+        "python",
+        "CG-015 pos: log.info(n) não valida entrada antes de db.get",
+        True,
+        """
+        from flask import request
+
+        def buscar():
+            n = request.args['n']
+            log.info(n)
+            return db.get(n)
+        """,
+    ),
+    (
+        "CG-015",
+        "python",
+        "CG-015 pos: uso direto inline de request.json['x'] em db.get",
+        True,
+        """
+        from flask import request
+
+        def atualizar():
+            return db.get(request.json['x'])
+        """,
+    ),
+    (
+        "CG-015",
+        "python",
+        "CG-015 neg: coerção explícita com int(request.args['n'])",
+        False,
+        """
+        from flask import request
+
+        def buscar():
+            n = int(request.args['n'])
+            return db.get(n)
+        """,
+    ),
+    (
+        "CG-015",
+        "python",
+        "CG-015 neg: validação explícita com .isdigit() antes do uso",
+        False,
+        """
+        from flask import abort, request
+
+        def buscar():
+            n = request.args['n']
+            if not n.isdigit():
+                abort(400)
+            return db.get(int(n))
+        """,
+    ),
+    (
+        "CG-015",
+        "python",
+        "CG-015 neg: rota FastAPI com modelo Pydantic tipado",
+        False,
+        """
+        from fastapi import FastAPI
+        from pydantic import BaseModel
+
+        app = FastAPI()
+
+        class ItemIn(BaseModel):
+            nome: str
+            qtd: int
+
+        @app.post("/itens")
+        def criar_item(payload: ItemIn):
+            return db.get(payload.qtd)
+        """,
+    ),
+    (
+        "CG-015",
+        "python",
+        "CG-015 neg: retorno em jsonify sem destino de risco",
+        False,
+        """
+        from flask import jsonify, request
+
+        def eco():
+            return jsonify({"valor": request.args.get("x")})
+        """,
+    ),
     (
         "CG-015",
         "python",
@@ -713,7 +906,6 @@ CASES: list[tuple[str, str, str, bool, str]] = [
 # Regras cujo bad_example no catálogo ainda aguarda correção (Etapa 2)
 KNOWN_BAD_EXAMPLES: dict[str, str] = {
     "CG-002": "Dono: Thiago (P5) — bad_example atual não dispara no regex",
-    "CG-015": "Dono: Yago (P2) — bad_example fora de função, será corrigido na Etapa 3",
     "CG-018": "Dono: Thiago (P5) — bad_example atual não dispara",
 }
 

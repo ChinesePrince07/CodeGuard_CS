@@ -8,12 +8,18 @@ phase: Completa
 engine: hybrid
 ast_check: unvalidated_input
 patterns:
-  - '\b(?:db|collection|Model|User|Order|fs)\.[A-Za-z0-9_]+\s*\(\s*req\.(?:query|body|params)\b'
-  - '\bres\.(?:redirect|sendFile|download)\s*\(\s*req\.(?:query|body|params)\.[A-Za-z0-9_]+'
-description: Parâmetros vindos de request.args/form/json (Python) ou req.query/body/params (Node.js) são utilizados diretamente na lógica de negócio ou persistência sem validação de tipo, formato ou limites.
+- '\b(?:db|collection|Model|User|Order|fs)\.[A-Za-z0-9_]+\s*\(\s*req\.(?:query|body|params)\b'
+- '\bres\.(?:redirect|sendFile|download)\s*\(\s*req\.(?:query|body|params)\.[A-Za-z0-9_]+'
+description: Parâmetros vindos de request.args/form/json (Python) ou req.query/body/params (Node.js) são utilizados diretamente em operações sensíveis (persistência, arquivos, comandos ou redirecionamento) sem validação de tipo, formato ou limites.
 recommendation: Valide entradas com esquemas tipados (Pydantic, Marshmallow, Zod, Joi) ou conversões explícitas e listas de valores permitidos antes de processá-las.
-bad_example: 'idade = request.args["idade"]'
-good_example: 'idade = int(request.args.get("idade", "0"))'
+bad_example: |
+  def buscar_usuario():
+      idade = request.args["idade"]
+      return db.get(idade)
+good_example: |
+  def buscar_usuario():
+      idade = int(request.args.get("idade", "0"))
+      return db.get(idade)
 references:
-  - https://cwe.mitre.org/data/definitions/20.html
-  - https://cheatsheetseries.owasp.org/cheatsheets/Input_Validation_Cheat_Sheet.html
+- https://cwe.mitre.org/data/definitions/20.html
+- https://cheatsheetseries.owasp.org/cheatsheets/Input_Validation_Cheat_Sheet.html
