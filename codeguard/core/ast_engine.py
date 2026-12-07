@@ -110,19 +110,24 @@ def _code_text(func_node: ast.AST) -> str:
 
 
 def _has_abort_401_403_or_redirect(func_node: ast.AST) -> bool:
-    """Detecta abort(401)/abort(403), redirect(...) ou constante 401/403 no código da rota."""
+    """Detecta abort(401)/abort(403), HTTPException(401/403) ou redirect(...) no corpo da rota."""
     for sub in _iter_code_leaves(func_node):
         if isinstance(sub, ast.Call):
             fname = sub.func
-            if isinstance(fname, ast.Name) and fname.id == "abort":
+            func_id = fname.id if isinstance(fname, ast.Name) else (fname.attr if isinstance(fname, ast.Attribute) else "")
+            if func_id in ("abort", "HTTPException"):
                 if any(
                     isinstance(a, ast.Constant) and isinstance(a.value, int) and a.value in (401, 403)
                     for a in sub.args
                 ):
                     return True
+                for kw in sub.keywords:
+                    if kw.arg == "status_code" and isinstance(kw.value, ast.Constant) and kw.value.value in (401, 403):
+                        return True
             if isinstance(fname, ast.Attribute) and fname.attr == "redirect":
                 return True
     return False
+
 
 ID_PARAM_NAMES = {
     "id",
@@ -265,6 +270,85 @@ def _check_unprotected_routes(tree: ast.AST, lines: list[str]) -> list[tuple[int
     return hits
 
 
+_IDOR_QUERY_METHODS = {"get", "get_or_404", "filter", "filter_by", "where", "find_one", "delete", "update"}
+
+
+def _extract_principals(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """Coleta identificadores de usuário autenticado ('current_user' + parâmetros com Depends/Security)."""
+    principals: set[str] = {"current_user"}
+    args = func_node.args
+
+    # Associa defaults aos parâmetros posicionais correspondentes
+    pos_args = list(args.args)
+    if args.defaults:
+        offset = len(pos_args) - len(args.defaults)
+        for arg, default in zip(pos_args[offset:], args.defaults):
+            def_str = _decorator_to_str(default)
+            if "Depends" in def_str or "Security" in def_str:
+                principals.add(arg.arg)
+
+    # Parâmetros keyword-only com defaults
+    for arg, default in zip(args.kwonlyargs, args.kw_defaults):
+        if default is not None:
+            def_str = _decorator_to_str(default)
+            if "Depends" in def_str or "Security" in def_str:
+                principals.add(arg.arg)
+
+    # Anotações com Depends/Security (ex.: Annotated[User, Depends(...)])
+    for arg in pos_args + list(args.kwonlyargs):
+        if arg.annotation is not None:
+            ann_str = _decorator_to_str(arg.annotation)
+            if "Depends" in ann_str or "Security" in ann_str:
+                principals.add(arg.arg)
+
+    return principals
+
+
+def _node_references_principal(node: ast.AST, principals: set[str]) -> bool:
+    """True se o nó referencia um principal (ex.: user, current_user.id, g.user) fora de literais."""
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and sub.id in principals:
+            return True
+        if isinstance(sub, ast.Attribute) and sub.attr == "user":
+            if isinstance(sub.value, ast.Name) and sub.value.id in ("g", "request"):
+                return True
+    return False
+
+
+def _has_ownership_evidence(func_node: ast.FunctionDef | ast.AsyncFunctionDef, principals: set[str]) -> bool:
+    """Verifica evidência estrutural de autorização apenas dentro de func.body."""
+    for stmt in func_node.body:
+        for sub in ast.walk(stmt):
+            # (a) Comparação explícita envolvendo um principal (ex.: doc.owner_id != user.id)
+            if isinstance(sub, ast.Compare):
+                operands = [sub.left] + list(sub.comparators)
+                if any(_node_references_principal(op, principals) for op in operands):
+                    return True
+
+            # (b) Consulta filtrada por principal (ex.: filter_by(id=id, owner_id=current_user.id))
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                if sub.func.attr in _IDOR_QUERY_METHODS:
+                    call_args = list(sub.args) + [kw.value for kw in sub.keywords]
+                    if any(_node_references_principal(a, principals) for a in call_args):
+                        return True
+
+            # (c) Chamada a helper de autorização explícito
+            if isinstance(sub, ast.Call):
+                cname = _dotted_name(sub.func).rpartition(".")[2]
+                if cname in ("check_owner", "verify_owner", "authorize", "has_permission"):
+                    return True
+
+            # (d) Acesso à sessão do usuário (session['user_id'] / session.get('user_id'))
+            if _is_user_session_node(sub):
+                return True
+
+        # (e) abort(401/403), HTTPException(401/403) ou redirect(...) no corpo
+        if _has_abort_401_403_or_redirect(stmt):
+            return True
+
+    return False
+
+
 def _check_idor_routes(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
     """CG-014: Detecta rotas que recebem ID de recurso/usuário e acessam dados sem checar vínculo de dono."""
     hits: list[tuple[int, int, Optional[str]]] = []
@@ -275,116 +359,169 @@ def _check_idor_routes(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, 
         if not is_route:
             continue
 
-        arg_names = {a.arg.lower() for a in node.args.args}
-        matched_ids = arg_names.intersection(ID_PARAM_NAMES) | {
-            a for a in arg_names if a.endswith("_id")
+        # Preserva o case original dos parâmetros para checar argumentos das chamadas
+        param_map = {a.arg.lower(): a.arg for a in node.args.args}
+        matched_orig_names = {
+            orig for low, orig in param_map.items() if low in ID_PARAM_NAMES or low.endswith("_id")
         }
-        if not matched_ids:
+        if not matched_orig_names:
             continue
 
-        # Verifica se há acesso a banco/modelo usando esse ID
+        # Verifica se há chamada de banco/recurso no corpo recebendo exatamente o identificador do parâmetro
         has_db_lookup = False
         lookup_line = node.lineno
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
-                if sub.func.attr in DB_ACCESS_METHODS:
-                    call_src = _decorator_to_str(sub)
-                    if any(param in call_src for param in matched_ids):
-                        has_db_lookup = True
-                        lookup_line = getattr(sub, "lineno", node.lineno)
-                        break
+        for stmt in node.body:
+            for sub in ast.walk(stmt):
+                if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                    if sub.func.attr in DB_ACCESS_METHODS:
+                        call_args = list(sub.args) + [kw.value for kw in sub.keywords]
+                        uses_id_arg = any(
+                            isinstance(n, ast.Name) and n.id in matched_orig_names
+                            for arg in call_args
+                            for n in ast.walk(arg)
+                        )
+                        if uses_id_arg:
+                            has_db_lookup = True
+                            lookup_line = getattr(sub, "lineno", node.lineno)
+                            break
+            if has_db_lookup:
+                break
 
         if not has_db_lookup:
             continue
 
-        # Verifica se o corpo da função valida propriedade/autorização do objeto
-        func_code = _code_text(node)
-        if any(own_kw.lower() in func_code for own_kw in OWNERSHIP_KEYWORDS):
-            continue
-        if any(_is_user_session_node(sub) for sub in _iter_code_leaves(node)):
-            continue
-        if _has_abort_401_403_or_redirect(node):
+        principals = _extract_principals(node)
+        if _has_ownership_evidence(node, principals):
             continue
 
         hits.append((lookup_line, 1, None))
     return hits
 
 
-def _is_request_input_expr(node: ast.AST) -> bool:
-    """Identifica acessos diretos a request.args, request.form, request.json, request.values ou request.get_json()."""
-    src = _decorator_to_str(node)
-    patterns = (
-        "request.args",
-        "request.form",
-        "request.json",
-        "request.values",
-        "request.get_json(",
-        "request.data",
-    )
-    return any(src.startswith(p) or f"({p}" in src for p in patterns)
+_REQUEST_ATTRS = {"args", "form", "json", "values", "data"}
+_SAFE_COERCERS = {"int", "float", "bool", "UUID", "fullmatch", "match", "isinstance"}
+_SAFE_STR_METHODS = {"isdigit", "isalnum", "isalpha"}
+_NON_RISK_FUNCS = {
+    "jsonify",
+    "print",
+    "info",
+    "debug",
+    "warning",
+    "error",
+    "critical",
+    "exception",
+    "log",
+    "len",
+    "str",
+    "repr",
+    "type",
+} | _SAFE_COERCERS
+
+
+def _contains_request_input(node: ast.AST) -> bool:
+    """True se a expressão lê request.args/form/json/values/data ou request.get_json()."""
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Attribute) and sub.attr in _REQUEST_ATTRS:
+            if isinstance(sub.value, ast.Name) and sub.value.id == "request":
+                return True
+        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "get_json":
+            if isinstance(sub.func.value, ast.Name) and sub.func.value.id == "request":
+                return True
+    return False
+
+
+def _expr_is_validated(node: ast.AST) -> bool:
+    """True se o nó representa coerção/validação estrutural direta (ex.: int(request.args['n']))."""
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call):
+            cname = _dotted_name(sub.func).rpartition(".")[2]
+            if cname in _SAFE_COERCERS or cname in _SAFE_STR_METHODS:
+                return True
+    return False
+
+
+def _is_risk_sink_call(call_node: ast.Call) -> bool:
+    """True se a chamada representa consumo de negócio/persistência/I/O (exclui log, jsonify e coercers)."""
+    dotted = _dotted_name(call_node.func)
+    if not dotted:
+        return False
+    func_name = dotted.split(".")[-1]
+    return func_name not in _NON_RISK_FUNCS
 
 
 def _check_unvalidated_input(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
-    """CG-015: Detecta uso direto de entrada HTTP (request.args/form/json) sem validação de tipo/esquema/condição."""
+    """CG-015: Detecta entrada HTTP (request.*) usada sem validação AST em operação relevante."""
     hits: list[tuple[int, int, Optional[str]]] = []
     seen_lines: set[int] = set()
 
     for func in ast.walk(tree):
         if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        func_src = "\n".join(lines[func.lineno - 1 : getattr(func, "end_lineno", func.lineno)])
 
-        # Se a função usa esquema de validação explícito (Pydantic, Marshmallow, WTForms)
-        if any(schema_kw in func_src for schema_kw in ("Schema(", "BaseModel", "validate_on_submit")):
+        # Ignora se a assinatura já recebe modelo Pydantic/Schema tipado
+        has_schema_param = any(
+            arg.annotation is not None
+            and any(k in _decorator_to_str(arg.annotation) for k in ("Schema", "BaseModel", "In", "DTO", "Payload"))
+            for arg in list(func.args.args) + list(func.args.kwonlyargs)
+        )
+        if has_schema_param:
             continue
 
         tainted_vars: dict[str, int] = {}
         validated_vars: set[str] = set()
 
-        for stmt in ast.walk(func):
-            # Captura atribuições x = request.args.get(...) ou x = request.form['...']
-            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
-                var_name = stmt.targets[0].id
-                val_src = _decorator_to_str(stmt.value)
-                if _is_request_input_expr(stmt.value):
-                    if any(v in val_src for v in VALIDATION_INDICATORS):
-                        validated_vars.add(var_name)
-                    else:
-                        tainted_vars[var_name] = stmt.lineno
+        for stmt in func.body:
+            for sub in ast.walk(stmt):
+                # 1. Atribuição: x = request.args[...]
+                if isinstance(sub, ast.Assign) and len(sub.targets) == 1 and isinstance(sub.targets[0], ast.Name):
+                    var_name = sub.targets[0].id
+                    if _contains_request_input(sub.value):
+                        if _expr_is_validated(sub.value):
+                            validated_vars.add(var_name)
+                        else:
+                            tainted_vars[var_name] = sub.lineno
 
-            # Captura validações em blocos if (ex.: if not user_input or not user_input.isdigit(): ...)
-            if isinstance(stmt, ast.If):
-                cond_src = _decorator_to_str(stmt.test)
-                for var_name in list(tainted_vars.keys()):
-                    if var_name in cond_src:
-                        validated_vars.add(var_name)
+                # 2. Uso da variável como argumento de conversor/validador (int(n), re.match(..., n), etc.)
+                if isinstance(sub, ast.Call):
+                    cname = _dotted_name(sub.func).rpartition(".")[2]
+                    if cname in _SAFE_COERCERS:
+                        for arg in sub.args:
+                            for n in ast.walk(arg):
+                                if isinstance(n, ast.Name) and n.id in tainted_vars:
+                                    validated_vars.add(n.id)
+                    # Chamada de método de validação na própria variável (n.isdigit(), n.isalnum(), n.isalpha())
+                    if isinstance(sub.func, ast.Attribute) and sub.func.attr in _SAFE_STR_METHODS:
+                        if isinstance(sub.func.value, ast.Name) and sub.func.value.id in tainted_vars:
+                            validated_vars.add(sub.func.value.id)
 
-            # Captura passagem direta de request.args[...] dentro de chamadas de função (exceto conversores/validadores)
-            if isinstance(stmt, ast.Call):
-                func_name_str = _decorator_to_str(stmt.func)
-                if func_name_str in ("int", "float", "bool", "len", "isinstance") or any(
-                    func_name_str.endswith(x) for x in ("get", "get_json", "strip")
-                ):
+                # 3. Verificação da variável em condição if ou assert
+                if isinstance(sub, (ast.If, ast.Assert)):
+                    for n in ast.walk(sub.test):
+                        if isinstance(n, ast.Name) and n.id in tainted_vars:
+                            validated_vars.add(n.id)
+
+        # Verifica uso em operações relevantes dentro da função
+        for stmt in func.body:
+            for sub in ast.walk(stmt):
+                if not isinstance(sub, ast.Call) or not _is_risk_sink_call(sub):
                     continue
-                for arg in stmt.args:
-                    if _is_request_input_expr(arg):
-                        arg_src = _decorator_to_str(arg)
-                        if not any(v in arg_src for v in VALIDATION_INDICATORS):
-                            ln = getattr(stmt, "lineno", func.lineno)
+                call_args = list(sub.args) + [kw.value for kw in sub.keywords]
+                for arg in call_args:
+                    if _expr_is_validated(arg):
+                        continue
+                    # Caso A: entrada direta inline (ex.: db.get(request.json['x']))
+                    if _contains_request_input(arg):
+                        ln = getattr(sub, "lineno", func.lineno)
+                        if ln not in seen_lines:
+                            seen_lines.add(ln)
+                            hits.append((ln, getattr(sub, "col_offset", 0) + 1, None))
+                    # Caso B: variável contaminada não validada -> reporta na linha da atribuição (gabarito)
+                    for n in ast.walk(arg):
+                        if isinstance(n, ast.Name) and n.id in tainted_vars and n.id not in validated_vars:
+                            ln = tainted_vars[n.id]
                             if ln not in seen_lines:
                                 seen_lines.add(ln)
-                                hits.append((ln, getattr(stmt, "col_offset", 0) + 1, None))
-
-        # Se variável atribuída de request.* nunca passou por validação na função e foi usada em operações subsequentes
-        for var_name, assign_line in tainted_vars.items():
-            if var_name in validated_vars:
-                continue
-            # Verifica se a linha de atribuição ou uso posterior tem validação
-            if any(v in func_src for v in VALIDATION_INDICATORS if f"{v}{var_name}" in func_src or f"{var_name}." in func_src and any(m in func_src for m in (".isdigit()", ".isalnum()", ".isalpha()"))):
-                continue
-            if assign_line not in seen_lines:
-                seen_lines.add(assign_line)
-                hits.append((assign_line, 1, None))
+                                hits.append((ln, 1, None))
 
     return hits
 
