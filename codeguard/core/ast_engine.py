@@ -51,20 +51,6 @@ PUBLIC_ROUTE_NAMES = {
     "openapi",
 }
 
-OWNERSHIP_KEYWORDS = {
-    "current_user",
-    "owner_id",
-    "check_owner",
-    "verify_owner",
-    "authorize",
-    "has_permission",
-    "is_admin",
-    "g.user",
-    "user_id == ",
-    "!= current_user",
-    "== current_user",
-}
-
 
 def _iter_code_leaves(node: ast.AST):
     """Yield nós de código (Name/Attribute/Call/Compare), ignorando literais e docstrings (Constant)."""
@@ -87,34 +73,16 @@ def _is_user_session_node(node: ast.AST) -> bool:
     return False
 
 
-def _code_text(func_node: ast.AST) -> str:
-    """Reconstroi o texto dos nós de código, ignorando docstrings e literais (Constant).
-
-    Usado para buscar palavras-chave de propriedade/autenticação sem falsos positivos
-    em docstrings ou strings de exemplo.
-    """
-    parts: list[str] = []
-    for child in ast.walk(func_node):
-        if child is func_node:
-            continue
-        # Ignora literais e docstrings (ast.Expr envolvendo ast.Constant).
-        if isinstance(child, ast.Constant):
-            continue
-        if isinstance(child, ast.Expr) and isinstance(child.value, ast.Constant):
-            continue
-        try:
-            parts.append(ast.unparse(child))
-        except Exception:
-            pass
-    return " ".join(parts).lower()
-
-
 def _has_abort_401_403_or_redirect(func_node: ast.AST) -> bool:
     """Detecta abort(401)/abort(403), HTTPException(401/403) ou redirect(...) no corpo da rota."""
     for sub in _iter_code_leaves(func_node):
         if isinstance(sub, ast.Call):
             fname = sub.func
-            func_id = fname.id if isinstance(fname, ast.Name) else (fname.attr if isinstance(fname, ast.Attribute) else "")
+            func_id = (
+                fname.id
+                if isinstance(fname, ast.Name)
+                else (fname.attr if isinstance(fname, ast.Attribute) else "")
+            )
             if func_id in ("abort", "HTTPException"):
                 if any(
                     isinstance(a, ast.Constant) and isinstance(a.value, int) and a.value in (401, 403)
@@ -122,7 +90,11 @@ def _has_abort_401_403_or_redirect(func_node: ast.AST) -> bool:
                 ):
                     return True
                 for kw in sub.keywords:
-                    if kw.arg == "status_code" and isinstance(kw.value, ast.Constant) and kw.value.value in (401, 403):
+                    if (
+                        kw.arg == "status_code"
+                        and isinstance(kw.value, ast.Constant)
+                        and kw.value.value in (401, 403)
+                    ):
                         return True
             if isinstance(fname, ast.Attribute) and fname.attr == "redirect":
                 return True
@@ -154,40 +126,6 @@ DB_ACCESS_METHODS = {
     "select",
 }
 
-VALIDATION_INDICATORS = {
-    "int(",
-    "float(",
-    "bool(",
-    "uuid(",
-    "UUID(",
-    "validate",
-    "Schema",
-    "BaseModel",
-    "isdigit(",
-    "isalnum(",
-    "isalpha(",
-    "isinstance(",
-    "re.match(",
-    "re.fullmatch(",
-    "clean(",
-    "sanitize",
-    "WTForms",
-    "pydantic",
-}
-
-UPLOAD_VALIDATION_KEYWORDS = {
-    "allowed_file",
-    "allowed_extensions",
-    "ALLOWED_EXTENSIONS",
-    "secure_filename",
-    "content_type",
-    "mimetype",
-    "max_size",
-    "MAX_CONTENT_LENGTH",
-    "content_length",
-    ".endswith(",
-}
-
 
 def _decorator_to_str(node: ast.AST) -> str:
     try:
@@ -196,14 +134,96 @@ def _decorator_to_str(node: ast.AST) -> str:
         return ""
 
 
-def _is_route_function(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[bool, list[str]]:
-    """Identifica se a função possui decorador de rota Flask/FastAPI/Blueprint."""
+_ROUTE_CONSTRUCTORS = {"Flask", "Blueprint", "FastAPI", "APIRouter"}
+_DEFAULT_ROUTE_RECEIVERS = {"app", "router", "bp", "blueprint", "api"}
+_AUTH_DECORATOR_TOKENS = (
+    "auth",
+    "login",
+    "jwt",
+    "token",
+    "permission",
+    "role",
+    "admin",
+    "guard",
+    "protect",
+    "require",
+)
+
+
+def _collect_route_receivers(tree: ast.AST) -> set[str]:
+    """Coleta nomes atribuídos a Flask/Blueprint/FastAPI/APIRouter mais convenções padrão."""
+    receivers = set(_DEFAULT_ROUTE_RECEIVERS)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            ctor_name = _dotted_name(node.value.func).rpartition(".")[2]
+            if ctor_name in _ROUTE_CONSTRUCTORS:
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        receivers.add(target.id)
+    return receivers
+
+
+def _is_route_decorator(dec: ast.AST, receivers: set[str]) -> bool:
+    """True se o decorador for @<receiver>.<http_method>(...) com receiver conhecido."""
+    target = dec.func if isinstance(dec, ast.Call) else dec
+    if isinstance(target, ast.Attribute) and target.attr in ROUTE_HTTP_METHODS:
+        if isinstance(target.value, ast.Name) and target.value.id in receivers:
+            return True
+    return False
+
+
+def _is_route_function(
+    func_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    receivers: Optional[set[str]] = None,
+) -> tuple[bool, list[str]]:
+    """Identifica se a função possui decorador de rota Flask/FastAPI/Blueprint válido."""
+    valid_receivers = receivers if receivers is not None else _DEFAULT_ROUTE_RECEIVERS
     decorators_str = [_decorator_to_str(d) for d in func_node.decorator_list]
     for dec in func_node.decorator_list:
-        target = dec.func if isinstance(dec, ast.Call) else dec
-        if isinstance(target, ast.Attribute) and target.attr in ROUTE_HTTP_METHODS:
+        if _is_route_decorator(dec, valid_receivers):
             return True, decorators_str
     return False, decorators_str
+
+
+def _has_global_auth_protection(tree: ast.AST, receivers: set[str]) -> bool:
+    """Detecta proteção global no módulo (before_request com abort/redirect ou FastAPI dependencies)."""
+    for node in ast.walk(tree):
+        # 1. Flask @app.before_request que aborta (401/403) ou redireciona
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            is_before_req = any(
+                isinstance(d, ast.Attribute)
+                and d.attr == "before_request"
+                and isinstance(d.value, ast.Name)
+                and d.value.id in receivers
+                for d in node.decorator_list
+            )
+            if is_before_req and _has_abort_401_403_or_redirect(node):
+                return True
+
+        # 2. FastAPI(...) ou APIRouter(...) com dependencies=[Depends(...)/Security(...)]
+        if isinstance(node, ast.Call):
+            ctor_name = _dotted_name(node.func).rpartition(".")[2]
+            if ctor_name in ("FastAPI", "APIRouter"):
+                for kw in node.keywords:
+                    if kw.arg == "dependencies":
+                        dep_src = _decorator_to_str(kw.value)
+                        if "Depends" in dep_src or "Security" in dep_src:
+                            return True
+    return False
+
+
+def _decorator_indicates_auth(dec: ast.AST) -> bool:
+    """True se um decorador não-rota possui identificador com palavra-chave de autenticação/autorização."""
+    for sub in ast.walk(dec):
+        if isinstance(sub, ast.Name):
+            low = sub.id.lower()
+            if any(tok in low for tok in _AUTH_DECORATOR_TOKENS):
+                return True
+        elif isinstance(sub, ast.Attribute):
+            low = sub.attr.lower()
+            if any(tok in low for tok in _AUTH_DECORATOR_TOKENS):
+                return True
+    return False
 
 
 def _is_public_endpoint(func_node: ast.FunctionDef | ast.AsyncFunctionDef, decorators_str: list[str]) -> bool:
@@ -217,14 +237,21 @@ def _is_public_endpoint(func_node: ast.FunctionDef | ast.AsyncFunctionDef, decor
     return False
 
 
-def _has_auth_protection(func_node: ast.FunctionDef | ast.AsyncFunctionDef, decorators_str: list[str]) -> bool:
-    # 1. Decorador de autenticação explícito
-    for dec in decorators_str:
-        dec_low = dec.lower()
-        if any(auth_kw in dec_low for auth_kw in AUTH_DECORATOR_KEYWORDS):
+def _has_auth_protection(
+    func_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    decorators_str: list[str],
+    receivers: Optional[set[str]] = None,
+) -> bool:
+    valid_receivers = receivers if receivers is not None else _DEFAULT_ROUTE_RECEIVERS
+
+    # 1. Decorador não-rota de autenticação/autorização (ex.: @login_required, @require_login, @auth_guard)
+    for dec in func_node.decorator_list:
+        if _is_route_decorator(dec, valid_receivers):
+            continue
+        if _decorator_indicates_auth(dec):
             return True
 
-    # 2. FastAPI Depends(...) nos parâmetros da função
+    # 2. FastAPI Depends(...) ou Security(...) nos parâmetros da função
     all_args = list(func_node.args.args) + list(func_node.args.kwonlyargs)
     defaults = list(func_node.args.defaults) + [d for d in func_node.args.kw_defaults if d is not None]
     for arg in all_args:
@@ -232,13 +259,13 @@ def _has_auth_protection(func_node: ast.FunctionDef | ast.AsyncFunctionDef, deco
         if arg_name in ("current_user", "auth_user", "authenticated_user", "token_data"):
             return True
         if arg.annotation:
-            ann_str = _decorator_to_str(arg.annotation).lower()
-            if "depends" in ann_str and any(k in ann_str for k in ("auth", "user", "token", "oauth")):
+            ann_str = _decorator_to_str(arg.annotation)
+            if "Depends" in ann_str or "Security" in ann_str:
                 return True
 
     for default_node in defaults:
-        def_str = _decorator_to_str(default_node).lower()
-        if "depends(" in def_str and any(k in def_str for k in ("auth", "user", "token", "oauth", "permission")):
+        def_str = _decorator_to_str(default_node)
+        if "Depends(" in def_str or "Security(" in def_str:
             return True
 
     # 3. Checagem explícita de sessão/usuário no corpo da rota (somente nós de código)
@@ -257,15 +284,19 @@ def _has_auth_protection(func_node: ast.FunctionDef | ast.AsyncFunctionDef, deco
 
 def _check_unprotected_routes(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
     """CG-013: Detecta rotas Flask/FastAPI sem proteção de autenticação."""
+    receivers = _collect_route_receivers(tree)
+    if _has_global_auth_protection(tree, receivers):
+        return []
+
     hits: list[tuple[int, int, Optional[str]]] = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            is_route, decorators_str = _is_route_function(node)
+            is_route, decorators_str = _is_route_function(node, receivers)
             if not is_route:
                 continue
             if _is_public_endpoint(node, decorators_str):
                 continue
-            if not _has_auth_protection(node, decorators_str):
+            if not _has_auth_protection(node, decorators_str, receivers):
                 hits.append((node.lineno, node.col_offset + 1, None))
     return hits
 
@@ -351,11 +382,12 @@ def _has_ownership_evidence(func_node: ast.FunctionDef | ast.AsyncFunctionDef, p
 
 def _check_idor_routes(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
     """CG-014: Detecta rotas que recebem ID de recurso/usuário e acessam dados sem checar vínculo de dono."""
+    receivers = _collect_route_receivers(tree)
     hits: list[tuple[int, int, Optional[str]]] = []
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        is_route, _ = _is_route_function(node)
+        is_route, _ = _is_route_function(node, receivers)
         if not is_route:
             continue
 
@@ -550,35 +582,84 @@ def _check_exposed_exceptions(tree: ast.AST, lines: list[str]) -> list[tuple[int
     return hits
 
 
+_UPLOAD_NAME_SANITIZERS = {"secure_filename", "uuid", "uuid4", "uuid1"}
+_UPLOAD_EXT_VALIDATORS = {"allowed_file", "allowed_extensions", "ALLOWED_EXTENSIONS", "splitext", "suffix"}
+_UPLOAD_META_VALIDATORS = {"content_type", "mimetype", "content_length", "MAX_CONTENT_LENGTH", "max_size"}
+
+
+def _func_receives_http_upload(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """True apenas se a função recebe upload HTTP via request.files, UploadFile ou File(...)."""
+    all_args = list(func_node.args.args) + list(func_node.args.kwonlyargs)
+    defaults = list(func_node.args.defaults) + [d for d in func_node.args.kw_defaults if d is not None]
+    for arg in all_args:
+        if arg.annotation is not None:
+            for sub in ast.walk(arg.annotation):
+                if isinstance(sub, ast.Name) and sub.id == "UploadFile":
+                    return True
+                if isinstance(sub, ast.Attribute) and sub.attr == "UploadFile":
+                    return True
+    for default_node in defaults:
+        if isinstance(default_node, ast.Call):
+            cname = _dotted_name(default_node.func).rpartition(".")[2]
+            if cname == "File":
+                return True
+
+    for stmt in func_node.body:
+        for sub in ast.walk(stmt):
+            if isinstance(sub, ast.Attribute) and sub.attr == "files":
+                if isinstance(sub.value, ast.Name) and sub.value.id == "request":
+                    return True
+            if isinstance(sub, ast.Call):
+                cname = _dotted_name(sub.func).rpartition(".")[2]
+                if cname == "File":
+                    return True
+    return False
+
+
+def _has_upload_validation(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Valida upload via nós AST (nunca em comentários/literais): sanitização de nome ou allowlist/meta."""
+    for stmt in func_node.body:
+        for sub in ast.walk(stmt):
+            if isinstance(sub, ast.Name):
+                if (
+                    sub.id in _UPLOAD_NAME_SANITIZERS
+                    or sub.id in _UPLOAD_EXT_VALIDATORS
+                    or sub.id in _UPLOAD_META_VALIDATORS
+                ):
+                    return True
+            elif isinstance(sub, ast.Attribute):
+                if (
+                    sub.attr in _UPLOAD_NAME_SANITIZERS
+                    or sub.attr in _UPLOAD_EXT_VALIDATORS
+                    or sub.attr in _UPLOAD_META_VALIDATORS
+                ):
+                    return True
+    return False
+
+
 def _check_unvalidated_uploads(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
-    """CG-020: Detecta upload de arquivos (request.files / UploadFile / .save()) sem validação de extensão/tipo/tamanho."""
+    """CG-020: Detecta upload de arquivos (request.files / UploadFile / File) sem validação AST."""
     hits: list[tuple[int, int, Optional[str]]] = []
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        func_src = "\n".join(lines[node.lineno - 1 : getattr(node, "end_lineno", node.lineno)])
-        uses_upload = (
-            "request.files" in func_src
-            or "UploadFile" in func_src
-            or "File(" in func_src
-        )
-        if not uses_upload:
+        if not _func_receives_http_upload(node):
             continue
 
-        # Procura escrita/salvamento do arquivo enviado
         save_line: Optional[int] = None
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
-                if sub.func.attr in ("save", "write"):
-                    save_line = getattr(sub, "lineno", node.lineno)
-                    break
+        for stmt in node.body:
+            for sub in ast.walk(stmt):
+                if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                    if sub.func.attr in ("save", "write"):
+                        save_line = getattr(sub, "lineno", node.lineno)
+                        break
+            if save_line is not None:
+                break
 
         if save_line is None:
             continue
 
-        # Verifica se há validação de tipo/extensão E nome seguro / tamanho
-        has_validation = any(kw in func_src for kw in UPLOAD_VALIDATION_KEYWORDS)
-        if not has_validation:
+        if not _has_upload_validation(node):
             hits.append((save_line, 1, None))
 
     return hits
