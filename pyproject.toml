@@ -7,7 +7,7 @@ name = "codeguard"
 version = "1.0.0"
 description = "Ferramenta leve, explicavel e baseada em regras para apoio à revisao de codigo seguro."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.13"
 dependencies = [
     "PyYAML>=6.0.1",
     "Jinja2>=3.1.4",
@@ -32,7 +32,7 @@ python_files = ["test_*.py"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-exclude = [".venv", "venv", "build", "dist", "tests/samples"]
+extend-exclude = ["tests/samples", "auditoria"]
 
 [tool.ruff.lint]
 # Lint essencial de erros (pyflakes + erros de sintaxe/estilo do pycodestyle).
@@ -46,4 +46,4 @@ select = [ "E4", "E7", "E9", "F" ]
 include = ["codeguard*"]
 
 [tool.setuptools.package-data]
-codeguard = ["rules/**/*.yaml", "rules/**/*.yml", "report/templates/*.j2"]
+codeguard = ["rules/**/*.yaml", "rules/**/*.yml", "report/templates/*"]
