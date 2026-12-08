@@ -335,6 +335,12 @@ docker run --rm codeguard-backend python -m codeguard rules
 
 ---
 
+## Autores
+
+Hellen, Yasmim, Thiago, Yago e Nathã.
+
+---
+
 ## Licença
 
 Este projeto está licenciado sob a licença MIT. Veja o arquivo `LICENSE` para mais detalhes.
