@@ -4,6 +4,7 @@
 
 [![CI](https://github.com/NathaBarbosa/CodeGuard_CS/actions/workflows/ci.yml/badge.svg)](https://github.com/NathaBarbosa/CodeGuard_CS/actions/workflows/ci.yml)
 [![Docker](https://img.shields.io/badge/Docker-ready-0db7c7)](https://github.com/NathaBarbosa/CodeGuard_CS/pkgs/container/codeguard_cs)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE.txt)
 
 O **CodeGuard** analisa arquivos individuais, trechos colados, diretórios ou pacotes `.zip` em **Python**, **JavaScript/Node.js** e manifestos de dependências (`requirements.txt` / `package.json`), identificando padrões inseguros mapeados para o **OWASP Top 10 (2021)** e **CWE**, com descrição clara do problema, comparação entre código inseguro e seguro e exportação de relatórios.
 
