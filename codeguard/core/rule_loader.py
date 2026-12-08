@@ -34,6 +34,21 @@ REQUIRED_FIELDS = (
 _RULE_ID_RE = re.compile(r"^CG-\d{3}$")
 _CWE_RE = re.compile(r"^CWE-\d+$")
 _OWASP_CATEGORY_RE = re.compile(r"^A(0[1-9]|10):2021 - .+")
+
+
+def has_nested_quantifier(pattern: str) -> bool:
+    r"""Heurística anti-ReDoS: grupo repetido cujo conteúdo TERMINA em quantificador (``+``/``*``).
+
+    Pega ``(a+)+``, ``(\w+\s*)*`` e ``(?:\s*\w+)*``: cada volta do grupo pode ser fatiada de várias
+    formas, o que gera backtracking exponencial. Ignora grupos com alternância (``|``) e grupos cuja
+    volta termina em delimitador literal, como ``(?:[\w$]*\.)*`` (linear): ambos existem no catálogo.
+    É só a primeira barreira; o smoke test de tests/test_rules.py cobre o restante.
+    """
+    simplified = re.sub(r"\\.", "E", pattern)  # escapes (\d, \., \() viram um átomo neutro
+    simplified = re.sub(r"\[\^?\]?[^\]]*\]", "C", simplified)  # classes de caracteres viram um átomo
+    return bool(re.search(r"\([^()|]*[+*]\??\)\s*(?:[+*]|\{\d+,\d*\})", simplified))
+
+
 _ALLOWED_LANGUAGES = {"python", "javascript", "config"}
 
 
@@ -247,6 +262,11 @@ def validate_rule_dict(data: dict[str, Any], source_file: Optional[str] = None) 
             re.compile(regex_str)
         except re.error as exc:
             raise ValueError(f"Expressão regular inválida na regra '{rule_id}'{loc}: {exc}") from exc
+        if has_nested_quantifier(regex_str):
+            raise ValueError(
+                f"Expressão regular potencialmente catastrófica (quantificador aninhado) "
+                f"na regra '{rule_id}'{loc}: {regex_str!r}. Reescreva sem repetir um grupo que já contém + ou *."
+            )
 
     raw_refs = data.get("references")
     if isinstance(raw_refs, str):

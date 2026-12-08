@@ -469,6 +469,10 @@ def _expr_is_validated(node: ast.AST) -> bool:
             cname = _dotted_name(sub.func).rpartition(".")[2]
             if cname in _SAFE_COERCERS or cname in _SAFE_STR_METHODS:
                 return True
+            # request.args.get('n', type=int): o conversor do próprio framework valida o tipo
+            for kw in sub.keywords:
+                if kw.arg == "type" and _dotted_name(kw.value).rpartition(".")[2] in _SAFE_COERCERS:
+                    return True
     return False
 
 

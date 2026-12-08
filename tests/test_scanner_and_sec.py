@@ -404,7 +404,7 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
 
     def test_exporters_escape_html_and_produce_valid_json_sarif(self) -> None:
         scanner = CodeGuardScanner()
-        res = scanner.scan_snippet('el.innerHTML = "<script>alert(1)</script>";', language="javascript")
+        res = scanner.scan_snippet('el.innerHTML = "<script>alert(1)</script>" + userInput;', language="javascript")
 
         json_out = json.loads(export_json(res))
         self.assertEqual(json_out["summary"]["total_findings"], 1)
