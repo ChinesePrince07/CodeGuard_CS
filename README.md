@@ -199,17 +199,22 @@ good_example: 'import paramiko'
 
 ## Supressão Auditável de Falsos Positivos (`codeguard:ignore`)
 
-Para suprimir um falso positivo revisado mantendo rastreabilidade no relatório (contagem de ignorados):
+Para suprimir um falso positivo revisado mantendo rastreabilidade no relatório (`ignored_findings`, RF-33):
 
 ```python
-# Ignora apenas a regra CG-001 nesta linha:
+# 1. Na mesma linha do achado:
 API_KEY = "chave_ficticia_ambiente_teste"  # codeguard:ignore CG-001
 
-# Ignora todas as regras nesta linha:
-os.system("echo teste_local")  # codeguard:ignore
-```
+# 2. Na linha imediatamente acima (quando for somente comentário):
+# codeguard:ignore
+os.system("echo teste_local")
 
-Em JavaScript, use `// codeguard:ignore CG-001`.
+# 3. Em funções ou rotas com decoradores (Python):
+# Pode ir na linha do decorador, na linha imediatamente acima do primeiro decorador ou na linha do def:
+@app.route("/health")  # codeguard:ignore CG-013
+def health():
+    return "ok"
+```
 
 ---
 
