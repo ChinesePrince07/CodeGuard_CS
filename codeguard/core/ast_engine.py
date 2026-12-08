@@ -2097,10 +2097,392 @@ def _check_weak_hash(
 
     return hits
 
+_INSECURE_RANDOM_FUNCS = {
+    "random",
+    "randint",
+    "randrange",
+    "choice",
+    "choices",
+    "sample",
+    "getrandbits",
+    "randbytes",
+    "shuffle",
+    "uniform",
+}
+
+_NUMPY_RANDOM_FUNCS = _INSECURE_RANDOM_FUNCS | {
+    "bytes",
+    "rand",
+    "randn",
+    "integers",
+    "random_sample",
+    "permutation",
+}
+
+_INSECURE_RNG_CTORS = {
+    "random.Random",
+    "numpy.random.RandomState",
+    "numpy.random.default_rng",
+}
+
+_RANDOM_SENSITIVE_SINGLE = {
+    "tokens",
+    "secrets",
+    "otps",
+    "pins",
+    "nonces",
+    "salts",
+    "passwords",
+    "senhas",
+    "passcodes",
+    "token",
+    "secret",
+    "otp",
+    "pin",
+    "nonce",
+    "salt",
+    "csrf",
+    "xsrf",
+    "password",
+    "passwd",
+    "pwd",
+    "senha",
+    "passcode",
+    "passphrase",
+    "mfa",
+    "totp",
+}
+
+_RANDOM_SENSITIVE_PAIRS = {
+    "apikeys",
+    "sessionids",
+    "resetcodes",
+    "resettokens",
+    "verificationcodes",
+    "authcodes",
+    "authtokens",
+    "recoverycodes",
+    "backupcode",
+    "backupcodes",
+    "apikey",
+    "apitoken",
+    "secretkey",
+    "privatekey",
+    "signingkey",
+    "encryptionkey",
+    "masterkey",
+    "sessionid",
+    "sessionkey",
+    "sessiontoken",
+    "resetcode",
+    "resettoken",
+    "verificationcode",
+    "verifycode",
+    "authcode",
+    "authtoken",
+    "accesscode",
+    "accesstoken",
+    "refreshtoken",
+    "recoverycode",
+    "invitecode",
+    "activationcode",
+    "securitycode",
+    "confirmcode",
+    "confirmationcode",
+    "otpcode",
+    "pincode",
+    "csrftoken",
+    "xsrftoken",
+    "temppassword",
+    "tempsenha",
+}
+
+_RANDOM_NON_SENSITIVE_SUFFIXES = _SECRET_METADATA_SUFFIXES | {
+    "index",
+    "idx",
+    "delay",
+    "jitter",
+    "backoff",
+    "interval",
+    "duration",
+    "retry",
+    "retries",
+    "min",
+    "max",
+    "limit",
+    "rate",
+    "ratio",
+    "score",
+    "speed",
+    "angle",
+    "color",
+    "width",
+    "height",
+    "offset",
+    "pos",
+    "position",
+}
+
+
+def _is_random_sensitive_name(name: str) -> bool:
+    """True se o identificador/chave designa token, segredo, OTP, nonce, salt ou senha."""
+    parts = _split_identifier_parts(name)
+    if not parts:
+        return False
+    if len(parts) >= 2 and parts[-2] + parts[-1] in _RANDOM_SENSITIVE_PAIRS:
+        return True
+    if parts[-1] in _RANDOM_NON_SENSITIVE_SUFFIXES:
+        return False
+    if any(p in _RANDOM_SENSITIVE_SINGLE for p in parts):
+        return True
+    if any(p in _RANDOM_SENSITIVE_PAIRS for p in parts):
+        return True
+    return any(
+        parts[i] + parts[i + 1] in _RANDOM_SENSITIVE_PAIRS for i in range(len(parts) - 1)
+    )
+
+
+def _is_insecure_random_call(
+    call_node: ast.Call,
+    imports: dict[str, str],
+    insecure_rng_vars: set[str],
+) -> bool:
+    """True para chamadas a random.*, numpy.random.*, uuid.uuid1 ou random.Random()."""
+    resolved = _resolved_name(call_node.func, imports)
+    if resolved:
+        if resolved == "uuid.uuid1":
+            return True
+        prefix, _, method = resolved.rpartition(".")
+        if prefix == "random" and method in _INSECURE_RANDOM_FUNCS:
+            return True
+        if prefix == "numpy.random" and method in _NUMPY_RANDOM_FUNCS:
+            return True
+
+    if isinstance(call_node.func, ast.Attribute):
+        method = call_node.func.attr
+        owner = call_node.func.value
+        if isinstance(owner, ast.Name) and owner.id in insecure_rng_vars:
+            if method in _INSECURE_RANDOM_FUNCS or method in _NUMPY_RANDOM_FUNCS:
+                return True
+        if isinstance(owner, ast.Call):
+            ctor = _resolved_name(owner.func, imports)
+            if ctor in _INSECURE_RNG_CTORS:
+                if method in _INSECURE_RANDOM_FUNCS or method in _NUMPY_RANDOM_FUNCS:
+                    return True
+    return False
+
+
+def _find_insecure_random_call(
+    node: Optional[ast.AST],
+    imports: dict[str, str],
+    insecure_rng_vars: set[str],
+) -> Optional[ast.Call]:
+    if node is None:
+        return None
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call) and _is_insecure_random_call(sub, imports, insecure_rng_vars):
+            return sub
+    return None
+
+
+def _find_tainted_random_var(
+    node: Optional[ast.AST],
+    tainted_vars: dict[str, ast.Call],
+) -> Optional[ast.Call]:
+    if node is None or not tainted_vars:
+        return None
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and sub.id in tainted_vars:
+            return tainted_vars[sub.id]
+    return None
+
+
+def _iter_scope_nodes(stmt: ast.AST):
+    """Percorre um statement sem entrar em FunctionDef/AsyncFunctionDef/ClassDef aninhados."""
+    yield stmt
+    for child in ast.iter_child_nodes(stmt):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        yield from _iter_scope_nodes(child)
+
+
+def _iter_child_blocks(stmt: ast.stmt) -> list[list[ast.stmt]]:
+    """Retorna sub-blocos de controle de fluxo (if/for/while/with/try/match) de um statement."""
+    blocks: list[list[ast.stmt]] = []
+    for attr in ("body", "orelse", "finalbody"):
+        sub = getattr(stmt, attr, None)
+        if isinstance(sub, list) and sub and all(isinstance(x, ast.stmt) for x in sub):
+            blocks.append(sub)
+    for handler in getattr(stmt, "handlers", []) or []:
+        if getattr(handler, "body", None):
+            blocks.append(handler.body)
+    for case in getattr(stmt, "cases", []) or []:
+        if getattr(case, "body", None):
+            blocks.append(case.body)
+    return blocks
+
+
+def _check_insecure_random(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-011: Gerador pseudoaleatório inseguro (random / numpy.random / uuid1) em segredo."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+    imports = _import_map(tree)
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    def scan_stmts(
+        stmts: list[ast.stmt],
+        rng_vars: set[str],
+        tainted_vars: dict[str, ast.Call],
+        in_sensitive_func: bool,
+    ) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                scan_stmts(
+                    stmt.body,
+                    set(rng_vars),
+                    {},
+                    _is_random_sensitive_name(stmt.name),
+                )
+                continue
+            if isinstance(stmt, ast.ClassDef):
+                scan_stmts(stmt.body, set(rng_vars), {}, False)
+                continue
+
+            child_blocks = _iter_child_blocks(stmt)
+            if child_blocks:
+                # Inspeciona cabeçalho do bloco (if/with/for) sem reprocessar body
+                header_nodes: list[ast.AST] = []
+                for field_name, field_val in ast.iter_fields(stmt):
+                    if field_name in ("body", "orelse", "finalbody", "handlers", "cases"):
+                        continue
+                    if isinstance(field_val, ast.AST):
+                        header_nodes.extend(_iter_scope_nodes(field_val))
+                    elif isinstance(field_val, list):
+                        for item in field_val:
+                            if isinstance(item, ast.AST):
+                                header_nodes.extend(_iter_scope_nodes(item))
+                for sub in header_nodes:
+                    if isinstance(sub, ast.Call):
+                        for kw in sub.keywords:
+                            if kw.arg and _is_random_sensitive_name(kw.arg):
+                                if (
+                                    _find_insecure_random_call(kw.value, imports, rng_vars)
+                                    is not None
+                                    or _find_tainted_random_var(kw.value, tainted_vars) is not None
+                                ):
+                                    add_hit(kw)
+                        if in_sensitive_func and _is_insecure_random_call(sub, imports, rng_vars):
+                            add_hit(sub)
+                for block in child_blocks:
+                    scan_stmts(block, rng_vars, tainted_vars, in_sensitive_func)
+                continue
+
+            for sub in _iter_scope_nodes(stmt):
+                if isinstance(sub, ast.Assign):
+                    for raw_target in sub.targets:
+                        for sub_target, sub_val in _iter_assign_pairs(raw_target, sub.value):
+                            if isinstance(sub_val, ast.Call):
+                                ctor = _resolved_name(sub_val.func, imports)
+                                if ctor in _INSECURE_RNG_CTORS:
+                                    if isinstance(sub_target, ast.Name):
+                                        rng_vars.add(sub_target.id)
+                                        tainted_vars.pop(sub_target.id, None)
+                                    continue
+
+                            if isinstance(sub_target, ast.Name):
+                                rng_vars.discard(sub_target.id)
+
+                            rand_call = _find_insecure_random_call(sub_val, imports, rng_vars)
+                            tainted_call = (
+                                rand_call
+                                if rand_call is not None
+                                else _find_tainted_random_var(sub_val, tainted_vars)
+                            )
+                            key_names = _extract_assign_key_names(sub_target)
+                            if tainted_call is not None:
+                                if any(_is_random_sensitive_name(k) for k in key_names):
+                                    add_hit(sub)
+                                elif isinstance(sub_target, ast.Name):
+                                    tainted_vars[sub_target.id] = tainted_call
+                            elif isinstance(sub_target, ast.Name):
+                                tainted_vars.pop(sub_target.id, None)
+                    continue
+
+                elif isinstance(sub, ast.AnnAssign):
+                    if isinstance(sub.value, ast.Call):
+                        ctor = _resolved_name(sub.value.func, imports)
+                        if ctor in _INSECURE_RNG_CTORS:
+                            if isinstance(sub.target, ast.Name):
+                                rng_vars.add(sub.target.id)
+                                tainted_vars.pop(sub.target.id, None)
+                            continue
+                    if isinstance(sub.target, ast.Name) and sub.value is not None:
+                        rng_vars.discard(sub.target.id)
+
+                    rand_call = _find_insecure_random_call(sub.value, imports, rng_vars)
+                    tainted_call = (
+                        rand_call
+                        if rand_call is not None
+                        else _find_tainted_random_var(sub.value, tainted_vars)
+                    )
+                    key_names = _extract_assign_key_names(sub.target)
+                    if tainted_call is not None:
+                        if any(_is_random_sensitive_name(k) for k in key_names):
+                            add_hit(sub)
+                        elif isinstance(sub.target, ast.Name):
+                            tainted_vars[sub.target.id] = tainted_call
+                    elif isinstance(sub.target, ast.Name) and sub.value is not None:
+                        tainted_vars.pop(sub.target.id, None)
+                    continue
+
+                elif isinstance(sub, ast.Dict):
+                    for key_node, val_node in zip(sub.keys, sub.values):
+                        key_str = _const_str(key_node, doc_ids)
+                        if key_str is not None and _is_random_sensitive_name(key_str):
+                            if (
+                                _find_insecure_random_call(val_node, imports, rng_vars) is not None
+                                or _find_tainted_random_var(val_node, tainted_vars) is not None
+                            ):
+                                add_hit(key_node if key_node is not None else sub)
+
+                elif isinstance(sub, ast.Call):
+                    for kw in sub.keywords:
+                        if kw.arg and _is_random_sensitive_name(kw.arg):
+                            if (
+                                _find_insecure_random_call(kw.value, imports, rng_vars) is not None
+                                or _find_tainted_random_var(kw.value, tainted_vars) is not None
+                            ):
+                                add_hit(kw)
+                    if (
+                        in_sensitive_func
+                        and not isinstance(stmt, (ast.Assign, ast.AnnAssign))
+                        and _is_insecure_random_call(sub, imports, rng_vars)
+                    ):
+                        add_hit(sub)
+
+                elif isinstance(sub, ast.Return) and in_sensitive_func:
+                    ret_call = _find_insecure_random_call(
+                        sub.value, imports, rng_vars
+                    ) or _find_tainted_random_var(sub.value, tainted_vars)
+                    if ret_call is not None:
+                        add_hit(ret_call)
+
+    if isinstance(tree, ast.Module):
+        scan_stmts(tree.body, set(), {}, False)
+    return hits
 
 AST_CHECK_REGISTRY: dict[
     str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]
-] = {
+] = { 
+    "insecure_random": _check_insecure_random,
     "hardcoded_secret": _check_hardcoded_secret,
     "plaintext_password": _check_plaintext_password,
     "weak_hash": _check_weak_hash,
