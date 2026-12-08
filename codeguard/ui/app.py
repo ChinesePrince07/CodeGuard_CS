@@ -18,7 +18,12 @@ import streamlit as st  # type: ignore[import-not-found]
 from codeguard.core.ai_assistant import PRIVACY_NOTICE, generate_ai_assistance
 from codeguard.core.models import Finding, ScanConfig, ScanResult, Severity
 from codeguard.core.rule_loader import load_rules
-from codeguard.core.scanner import CodeGuardScanner, format_excluded_dirs, parse_excluded_dirs
+from codeguard.core.scanner import (
+    CodeGuardScanner,
+    detect_language,
+    format_excluded_dirs,
+    parse_excluded_dirs,
+)
 from codeguard.report.exporter import (
     export_html,
     export_json,
@@ -43,8 +48,7 @@ def buscar_usuario():
     conn = sqlite3.connect("usuarios.db")
     cursor = conn.cursor()
     cursor.execute(f"SELECT id, email FROM users WHERE username = '{nome}'")
-     html = f"<h2>Resultados para {nome}</h2>"
-    return render_template_string(html)
+    return render_template_string(f"<h2>Resultados para {nome}</h2>")
 
 @app.route("/admin/diagnostico")
 def diagnostico():
@@ -137,6 +141,24 @@ SEVERITY_BADGE_EMOJI = {
     Severity.LOW: "🔵 Baixa",
 }
 
+def classify_uploads(names, detector=detect_language):
+    """Separa os arquivos enviados em (suportados, ignorados). .zip conta como suportado."""
+    supported, ignored = [], []
+    for name in names:
+        if name.lower().endswith(".zip") or detector(name) is not None:
+            supported.append(name)
+        else:
+            ignored.append(name)
+    return supported, ignored
+
+
+def snippet_virtual_name(lang_choice, text, detector=detect_language):
+    """Nome virtual do trecho colado, com extensão quando a linguagem é conhecida."""
+    fixed = {"python": "trecho.py", "javascript": "trecho.js", "config": "requirements.txt"}
+    if lang_choice in fixed:
+        return fixed[lang_choice]
+    detected = detector(None, text)
+    return {"python": "trecho.py", "javascript": "trecho.js"}.get(detected, "trecho_colado")
 
 def _render_highlighted_code(finding: Finding) -> str:
     """Monta visualização do trecho com contexto e destaque claro na linha do achado (RF-19)."""
@@ -149,7 +171,7 @@ def _render_highlighted_code(finding: Finding) -> str:
     return "\n".join(block_lines)
 
 
-def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: bool, ai_key: str) -> None:
+def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: bool, ai_key: str, upload_info: dict | None = None,) -> None:
     s = result.to_dict()["summary"]
 
     # Painel de Resumo (RF-22, RF-30, RF-33)
@@ -191,6 +213,23 @@ def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: 
         width="stretch",
     )
 
+    error_paths = {err.file_path for err in result.errors}
+    ignored = [n for n in (upload_info or {}).get("ignored", []) if n not in error_paths]
+    if ignored:
+        with st.expander(f"⚠️ Arquivos ignorados ({len(ignored)})", expanded=True):
+            for name in ignored:
+                st.warning(
+                    f"**{name}**: tipo não analisado, arquivo ignorado. São analisados .py, .js, .jsx, "
+                    ".ts, .tsx, requirements.txt, package.json e .zip."
+                )
+
+    top_level = set(ignored)
+    skipped = [sf for sf in result.skipped_files if sf["file"] not in top_level]
+    if skipped:
+        with st.expander(f"ℹ️ Arquivos não analisados ({len(skipped)})", expanded=False):
+            for sf in skipped:
+                st.write(f"- **{sf['file']}**: {sf['reason']}")
+
     if result.errors:
         with st.expander(f"⚠️ Avisos / Falhas parciais na análise ({len(result.errors)})", expanded=True):
             for err in result.errors:
@@ -198,14 +237,17 @@ def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: 
 
     # Estado vazio transparente (RF-23, RNF-09)
     if not result.findings:
-        st.success(
-            "Nenhum padrão inseguro conhecido pelas regras ativas foi identificado nos arquivos analisados."
-        )
-        st.info(
-            "**Nota de transparência (RNF-09):** O CodeGuard verifica padrões estáticos específicos "
-            "(regex e AST). A ausência de alertas não garante inexistência de falhas de lógica de negócio "
-            "nem substitui revisão humana ou SAST completo."
-        )
+        if upload_info is not None and upload_info["supported"] == 0:
+            st.warning("Nenhum arquivo suportado foi analisado, então não há resultado para mostrar.")
+        else:
+            st.success(
+                "Nenhum padrão inseguro conhecido pelas regras ativas foi identificado nos arquivos analisados."
+            )
+            st.info(
+                "**Nota de transparência (RNF-09):** O CodeGuard verifica padrões estáticos específicos "
+                "(regex e AST). A ausência de alertas não garante inexistência de falhas de lógica de negócio "
+                "nem substitui revisão humana ou SAST completo."
+            )
     else:
         # Resumo por Categoria OWASP (RF-22)
         with st.expander("📊 Distribuição por Categoria OWASP Top 10", expanded=False):
@@ -397,7 +439,9 @@ def main() -> None:
             )
             if st.button("🔎 Analisar Arquivos", type="primary", disabled=not uploaded):
                 payload = [(uf.name, uf.getvalue()) for uf in uploaded]
+                supported, ignored = classify_uploads([name for name, _ in payload])
                 st.session_state["last_result"] = scanner.scan_uploaded_files(payload)
+                st.session_state["last_upload_info"] = {"supported": len(supported), "ignored": ignored}
 
         elif input_mode == "Colar Trecho de Código":
             c_lang, _ = st.columns([1, 3])
@@ -412,17 +456,15 @@ def main() -> None:
                 placeholder='Ex.: API_KEY = "sk-1234567890abcdef"',
             )
             if st.button("🔎 Analisar Trecho", type="primary"):
-                virtual_name = {
-                    "python": "trecho.py",
-                    "javascript": "trecho.js",
-                    "config": "requirements.txt",
-                    "auto": "trecho_colado",
-                }[lang_choice]
-                st.session_state["last_result"] = scanner.scan_snippet(
-                    snippet_text,
-                    language=None if lang_choice == "auto" else lang_choice,
-                    virtual_filename=virtual_name,
-                )
+                if not snippet_text.strip():
+                    st.warning("Cole um trecho de código antes de analisar.")
+                else:
+                    st.session_state["last_result"] = scanner.scan_snippet(
+                        snippet_text,
+                        language=None if lang_choice == "auto" else lang_choice,
+                        virtual_filename=snippet_virtual_name(lang_choice, snippet_text),
+                    )
+                    st.session_state["last_upload_info"] = None
 
         else:
             sample_name = st.selectbox("Escolha um exemplo pronto (RF-06):", list(DEMO_SAMPLES.keys()))
@@ -435,6 +477,7 @@ def main() -> None:
                     language=sample_lang,
                     virtual_filename=f"demo_sample{ext}",
                 )
+                st.session_state["last_upload_info"] = None
 
         if "last_result" in st.session_state:
             st.divider()
@@ -443,6 +486,7 @@ def main() -> None:
                 ai_enabled=ai_enabled,
                 ai_external=ai_external,
                 ai_key=ai_key,
+                upload_info=st.session_state.get("last_upload_info"),
             )
 
     with tab_catalog:
