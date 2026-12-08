@@ -37,10 +37,10 @@ phase: MVP
 ```
 
 Para regras AST, troque `pattern` por `ast_check` com o identificador suportado
-pelo `ast_engine.py` (`AST_CHECK_REGISTRY`): `hardcoded_secret`, `sql_injection`,
-`dynamic_exec`, `command_injection`, `unsafe_deserialization`, `unprotected_route`,
-`idor_route`, `unvalidated_input`, `insecure_cookie`, `exposed_exception`,
-`sensitive_log` ou `unvalidated_upload`.
+pelo `ast_engine.py` (`AST_CHECK_REGISTRY`): `hardcoded_secret`,
+`plaintext_password`, `sql_injection`, `dynamic_exec`, `command_injection`,
+`unsafe_deserialization`, `unprotected_route`, `idor_route`, `unvalidated_input`,
+`insecure_cookie`, `exposed_exception`, `sensitive_log` ou `unvalidated_upload`.
 
 ### Regras `hybrid`: atenção
 
@@ -48,10 +48,11 @@ pelo `ast_engine.py` (`AST_CHECK_REGISTRY`): `hardcoded_secret`, `sql_injection`
   JavaScript. Ao converter uma regra `regex` para `hybrid`, o checker AST precisa cobrir tudo que o
   regex cobria em Python (teste de paridade com todos os casos positivos antigos).
 - Checkers AST nunca devem tratar texto em `ast.Constant` (docstrings, literais) como evidência.
-- Checagens AST disponíveis: `hardcoded_secret` (CG-001), `unprotected_route`, `idor_route`,
-  `unvalidated_input`, `exposed_exception`, `unvalidated_upload`, `insecure_cookie` (CG-016),
-  `sql_injection` (CG-004), `dynamic_exec` (CG-005), `command_injection` (CG-006),
-  `unsafe_deserialization` (CG-009) e `sensitive_log` (CG-019).
+- Checagens AST disponíveis: `hardcoded_secret` (CG-001), `plaintext_password` (CG-002),
+  `unprotected_route`, `idor_route`, `unvalidated_input`, `exposed_exception`,
+  `unvalidated_upload`, `insecure_cookie` (CG-016), `sql_injection` (CG-004),
+  `dynamic_exec` (CG-005), `command_injection` (CG-006), `unsafe_deserialization` (CG-009) e
+  `sensitive_log` (CG-019).
 
 ### Comentários e supressão
 
