@@ -193,6 +193,8 @@ description: Telnet transmite credenciais e comandos em texto claro na rede.
 recommendation: 'Utilize conexões criptografadas via SSH (ex.: biblioteca Paramiko).'
 bad_example: 'import telnetlib'
 good_example: 'import paramiko'
+references:
+  - https://cwe.mitre.org/data/definitions/319.html
 ```
 
 ---
