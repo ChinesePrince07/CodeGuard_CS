@@ -5,12 +5,17 @@ severity: high
 category: A02:2021 - Cryptographic Failures
 cwe: CWE-328
 phase: MVP
-engine: regex
+engine: hybrid
+ast_check: weak_hash
+# Padrões JavaScript (em Python a detecção é feita pelo checker AST weak_hash).
+# Nota: em JavaScript a inspeção opera linha a linha com balanceamento de aspas para ignorar strings literais.
 patterns:
-  - '(?i)\bhashlib\.(?:md5|sha1)\s*\('
-  - '(?i)\bcrypto\.createHash\s*\(\s*["''](?:md5|sha1)["'']\s*\)'
-description: Algoritmos rápidos e obsoletos como MD5 e SHA-1 são vulneráveis a colisões, rainbow tables e ataques de força bruta em GPU quando aplicados a senhas.
-recommendation: Utilize algoritmos lentos e com salt embutido projetados para senhas, como bcrypt, Argon2id ou scrypt/PBKDF2.
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:crypto\s*\.\s*)?create(?:Hash|Hmac)\s*\(\s*(?P<q>["''`])(?i:md[245]|sha-?1)(?P=q)'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:crypto\s*\.\s*)?pbkdf2(?:Sync)?\s*\([^;\n]*,\s*(?P<q>["''`])(?i:md[245]|sha-?1)(?P=q)\s*[,)]'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\bsubtle\s*\.\s*digest\s*\(\s*(?:\{\s*name\s*:\s*)?(?P<q>["''`])(?i:md5|sha-?1)(?P=q)'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?(?:\bCryptoJS\s*\.\s*(?:Hmac)?(?:MD5|SHA1)\s*\(|\bforge\s*\.\s*md\s*\.\s*(?:md5|sha1)\s*\.\s*create\s*\()'
+description: "Algoritmos rápidos e obsoletos como MD5, SHA-1 e MD4 são vulneráveis a colisões, rainbow tables e ataques de força bruta em GPU quando aplicados a senhas ou tokens sensíveis."
+recommendation: "Utilize algoritmos lentos e com salt embutido projetados para senhas (Argon2id, bcrypt ou scrypt/PBKDF2 com SHA-256+). Para checksums não criptográficos em Python 3.9+, declare explicitamente usedforsecurity=False. (Nota: em JavaScript a inspeção opera linha a linha.)"
 bad_example: 'pwd_hash = hashlib.md5(password.encode()).hexdigest()'
 good_example: 'pwd_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt())'
 references:

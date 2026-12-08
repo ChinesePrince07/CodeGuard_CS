@@ -1948,11 +1948,162 @@ def _check_plaintext_password(
     return hits
 
 
+_WEAK_HASH_ALGS = {"md2", "md4", "md5", "sha", "sha1"}
+
+_PYCRYPTO_WEAK_NEW = {
+    f"{pkg}.Hash.{alg}.new"
+    for pkg in ("Crypto", "Cryptodome")
+    for alg in ("MD2", "MD4", "MD5", "SHA", "SHA1")
+}
+
+_CRYPTOGRAPHY_WEAK_HASHES = {
+    "cryptography.hazmat.primitives.hashes.MD5",
+    "cryptography.hazmat.primitives.hashes.SHA1",
+    "hashes.MD5",
+    "hashes.SHA1",
+}
+
+_PASSLIB_WEAK_SCHEMES = {
+    "md5_crypt",
+    "sha1_crypt",
+    "hex_md5",
+    "hex_sha1",
+    "ldap_md5",
+    "ldap_sha1",
+    "unsalted_md5",
+    "apr_md5_crypt",
+    "nthash",
+    "lmhash",
+    "bsd_nthash",
+}
+
+_DJANGO_WEAK_HASHERS = {
+    "MD5PasswordHasher",
+    "SHA1PasswordHasher",
+    "UnsaltedMD5PasswordHasher",
+    "UnsaltedSHA1PasswordHasher",
+    "CryptPasswordHasher",
+}
+
+
+def _is_weak_hash_alg_str(raw: Optional[str]) -> bool:
+    if not raw:
+        return False
+    norm = re.sub(r"[^a-z0-9]", "", raw.strip().lower())
+    return norm in _WEAK_HASH_ALGS
+
+
+def _has_usedforsecurity_false(call_node: ast.Call) -> bool:
+    return any(
+        kw.arg == "usedforsecurity"
+        and isinstance(kw.value, ast.Constant)
+        and kw.value.value is False
+        for kw in call_node.keywords
+    )
+
+
+def _kw_or_pos_str(
+    call_node: ast.Call,
+    pos_idx: int,
+    kw_names: tuple[str, ...],
+    doc_ids: set[int],
+) -> Optional[str]:
+    if len(call_node.args) > pos_idx:
+        return _const_str(call_node.args[pos_idx], doc_ids)
+    for kw in call_node.keywords:
+        if kw.arg in kw_names:
+            return _const_str(kw.value, doc_ids)
+    return None
+
+
+def _check_weak_hash(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-003: Uso de algoritmos criptográficos de hash fracos (MD5 / SHA-1 / MD4)."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+    imports = _import_map(tree)
+    handled_func_ids: set[int] = set()
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        resolved = _resolved_name(node.func, imports)
+        if not resolved:
+            continue
+
+        if resolved in ("hashlib.md5", "hashlib.sha1"):
+            handled_func_ids.add(id(node.func))
+            if not _has_usedforsecurity_false(node):
+                add_hit(node)
+            continue
+
+        if resolved == "hashlib.new":
+            if not _has_usedforsecurity_false(node):
+                alg = _kw_or_pos_str(node, 0, ("name",), doc_ids)
+                if _is_weak_hash_alg_str(alg):
+                    add_hit(node)
+            continue
+
+        if resolved == "hashlib.pbkdf2_hmac":
+            alg = _kw_or_pos_str(node, 0, ("hash_name",), doc_ids)
+            if _is_weak_hash_alg_str(alg):
+                add_hit(node)
+            continue
+
+        if resolved in ("hmac.new", "hmac.HMAC", "hmac.digest"):
+            alg = _kw_or_pos_str(node, 2, ("digestmod", "digest"), doc_ids)
+            if _is_weak_hash_alg_str(alg):
+                add_hit(node)
+            continue
+
+        if resolved in _PYCRYPTO_WEAK_NEW or resolved in _CRYPTOGRAPHY_WEAK_HASHES:
+            add_hit(node)
+            continue
+
+        prefix, _, method = resolved.rpartition(".")
+        if method in ("hash", "encrypt", "genhash"):
+            scheme = prefix.rpartition(".")[2] if "." in prefix else prefix
+            if scheme in _PASSLIB_WEAK_SCHEMES and (
+                prefix.startswith("passlib.hash.") or prefix in _PASSLIB_WEAK_SCHEMES
+            ):
+                add_hit(node)
+                continue
+
+        if resolved in ("werkzeug.security.generate_password_hash", "generate_password_hash"):
+            method_arg = _kw_or_pos_str(node, 1, ("method",), doc_ids)
+            if method_arg:
+                low_m = method_arg.lower()
+                if any(w in low_m for w in ("md5", "sha1", "sha-1", "md4")):
+                    add_hit(node)
+            continue
+
+        cls_name = resolved.rpartition(".")[2] or resolved
+        if cls_name in _DJANGO_WEAK_HASHERS:
+            add_hit(node)
+
+    # Referências não invocadas diretamente (ex.: fn = hashlib.md5 ou digestmod=hashlib.md5)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Attribute, ast.Name)) and id(node) not in handled_func_ids:
+            if _resolved_name(node, imports) in ("hashlib.md5", "hashlib.sha1"):
+                add_hit(node)
+
+    return hits
+
+
 AST_CHECK_REGISTRY: dict[
     str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]
 ] = {
     "hardcoded_secret": _check_hardcoded_secret,
     "plaintext_password": _check_plaintext_password,
+    "weak_hash": _check_weak_hash,
     "unprotected_route": _check_unprotected_routes,
     "idor_route": _check_idor_routes,
     "unvalidated_input": _check_unvalidated_input,
