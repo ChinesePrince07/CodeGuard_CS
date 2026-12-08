@@ -1,5 +1,5 @@
 id: CG-009
-name: Desserialização insegura de dados (pickle / yaml.load)
+name: Desserialização insegura de dados não confiáveis
 languages: [python]
 severity: high
 category: A08:2021 - Software and Data Integrity Failures
@@ -7,7 +7,11 @@ cwe: CWE-502
 phase: MVP
 engine: ast
 ast_check: unsafe_deserialization
-description: Desserializar objetos com pickle ou yaml.load sem SafeLoader permite instanciar classes arbitrárias e executar comandos no servidor durante o carregamento dos dados.
+description: >
+  Desserializar objetos com formatos ou APIs capazes de instanciar classes arbitrárias
+  (pickle, cPickle, marshal, dill, yaml.load sem SafeLoader, jsonpickle.decode,
+  shelve.open e pandas.read_pickle) permite execução remota de código no servidor durante
+  o carregamento de dados externos. Fora de escopo: torch.load e numpy.load(allow_pickle=True).
 recommendation: Utilize formatos seguros de dados como JSON (json.loads) ou yaml.safe_load() ao processar entradas externas.
 bad_example: 'config = yaml.load(raw_payload)'
 good_example: 'config = yaml.safe_load(raw_payload)'

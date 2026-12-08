@@ -8,11 +8,16 @@ phase: MVP
 engine: regex
 patterns:
   - '\.innerHTML\s*\+?=(?!=)(?!\s*(?:""|'''')\s*(?:;|$))'
+  - '\.outerHTML\s*\+?=(?!=)(?!\s*(?:""|'''')\s*(?:;|$))'
+  - '\.insertAdjacentHTML\s*\('
+  - '\.html\s*\(\s*(?!["''`\)])[^)]+\)'
+  - '\bres\.send\s*\(\s*["''`]\s*<[^>]+>[^"'']*["''`]\s*\+\s*req\.'
   - '\bdocument\.write(?:ln)?\s*\('
   - '\bdangerouslySetInnerHTML\b'
   - '\{\{[^}]*\|\s*safe\b[^}]*\}\}'
-  - '\bMarkup\s*\(\s*(?:f["'']|[A-Za-z_]\w*\s*(?:\+|%)|request\.)'
-  - '\brender_template_string\s*\(\s*(?:f["'']|["''][^"'']*["'']\s*\+|request\.)'
+  - '\bMarkup\s*\(\s*(?:f["'']|[A-Za-z_]\w*|request\.)'
+  - '\brender_template_string\s*\(\s*(?:f["'']|[A-Za-z_]\w*|request\.)'
+  - '\bHTMLResponse\s*\(\s*f["'']'
 description: Inserir dados não confiáveis diretamente no DOM ou desativar o escape automático de templates permite a execução de scripts maliciosos no navegador da vítima (XSS).
 recommendation: "Utilize textContent no DOM, mantenha o autoescape ativo nos templates Jinja2/React e aplique sanitização estrita (ex.: DOMPurify/Bleach) apenas quando HTML rico for indispensável."
 bad_example: 'element.innerHTML = userComment;'
