@@ -1017,7 +1017,504 @@ def _check_sensitive_log(tree: ast.AST, lines: list[str]) -> list[tuple[int, int
     return hits
 
 
+_SECRET_TOKEN_PREFIX_RE = re.compile(
+    r"(?:\b(?:"
+    r"sk-(?:live-|test-|proj-)?(?![xX*0_-]{8,}\b)[A-Za-z0-9_-]{14,}"
+    r"|[sr]k_(?:live|test)_(?![xX*0_-]{8,}\b)[A-Za-z0-9]{16,}"
+    r"|gh[pousr]_(?![xX*0_-]{8,}\b)[A-Za-z0-9]{20,}"
+    r"|github_pat_(?![xX*0_-]{8,}\b)[A-Za-z0-9_]{20,}"
+    r"|glpat-(?![xX*0_-]{8,}\b)[A-Za-z0-9_-]{20,}"
+    r"|npm_(?![xX*0_-]{8,}\b)[A-Za-z0-9]{20,}"
+    r"|pypi-(?![xX*0_-]{8,}\b)[A-Za-z0-9_-]{20,}"
+    r"|SG\.(?![xX*0_-]{8,}\b)[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"
+    r"|AKIA(?![X0]{8,}\b)[0-9A-Z]{16}"
+    r"|AIza(?![xX*0_-]{8,}\b)[0-9A-Za-z_-]{35}"
+    r"|xox[baprs]-(?![xX*0_-]{8,}\b)[0-9A-Za-z-]{10,}"
+    r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r")\b"
+    r"|-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP)\s+)?PRIVATE KEY-----)"
+)
+
+_SECRET_URI_CREDENTIAL_RE = re.compile(
+    r"\b[a-z][a-z0-9+.-]*://[^:/\s\"'@]+:"
+    r"(?!(?i:\$\{|\{\{|%24|<|changeme|password@|pass@|secret@|your[_-]))"
+    r"[^@\s\"']{6,}@[A-Za-z0-9._-]+"
+)
+
+_SECRET_AUTH_SCHEME_RE = re.compile(r"^(?:Bearer|Basic|Token)\s+", re.IGNORECASE)
+
+_NON_SECRET_URI_SCHEME_RE = re.compile(
+    r"^(?:https?://|wss?://|ftp://|arn:aws:|vault://|gcp-secret://)",
+    re.IGNORECASE,
+)
+
+_NON_SECRET_PATH_RE = re.compile(
+    r"(?:^(?:[A-Za-z]:[\\/]+|\.\.?/|~/(?=[A-Za-z0-9._-]+/)"
+    r"|/(?:etc|run|var|opt|usr|home|tmp|srv|app|config|secrets|certs|keys)/)"
+    r"|\.(?:pem|key|p8|der|asc|gpg|kdbx|crt|cer|p12|pfx|jks|pub|env|ya?ml|json|toml|ini|cfg)$)",
+    re.IGNORECASE,
+)
+
+_PURE_IDENTIFIER_VALUE_RE = re.compile(
+    r"^(?:[a-z]+(?:_[a-z]+)+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|\$[A-Za-z_][A-Za-z0-9_]*)$"
+)
+
+_SECRET_METADATA_SUFFIXES = {
+    "env",
+    "var",
+    "header",
+    "headers",
+    "name",
+    "field",
+    "param",
+    "url",
+    "uri",
+    "path",
+    "file",
+    "dir",
+    "filename",
+    "filepath",
+    "location",
+    "endpoint",
+    "endpoints",
+    "arn",
+    "arns",
+    "id",
+    "ids",
+    "ref",
+    "alias",
+    "scope",
+    "scopes",
+    "cookie",
+    "prefix",
+    "suffix",
+    "encoding",
+    "format",
+    "issuer",
+    "audience",
+    "subject",
+    "claim",
+    "claims",
+    "namespace",
+    "mount",
+    "version",
+    "provider",
+    "column",
+    "table",
+    "schema",
+    "selector",
+    "pattern",
+    "regex",
+    "msg",
+    "message",
+    "error",
+    "label",
+    "hint",
+    "prompt",
+    "help",
+    "doc",
+    "type",
+    "alg",
+    "algorithm",
+    "length",
+    "len",
+    "size",
+    "ttl",
+    "exp",
+    "timeout",
+    "count",
+}
+
+_SECRET_KEY_PAIRS = {
+    "apikey",
+    "secretkey",
+    "privatekey",
+    "signingkey",
+    "encryptionkey",
+    "masterkey",
+    "clientsecret",
+    "accesstoken",
+    "authtoken",
+    "bearertoken",
+    "refreshtoken",
+    "jwttoken",
+    "apitoken",
+    "sessiontoken",
+    "webhooktoken",
+    "bottoken",
+    "slacktoken",
+}
+
+_PLACEHOLDER_PREFIXES = (
+    "your_",
+    "your-",
+    "<",
+    "replace_",
+    "replace-",
+    "insert_",
+    "insert-",
+    "enter_",
+    "put_",
+    "todo",
+    "fixme",
+    "dummy",
+    "mock",
+    "fake",
+    "sample",
+    "example",
+    "placeholder",
+)
+
+_PLACEHOLDER_EXACT_RE = re.compile(
+    r"^(?:changeme|change[_-]?me|replace[_-]?me|none|null|undefined|empty|disabled|not[_-]?set)"
+    r"[0-9!._-]*$",
+    re.IGNORECASE,
+)
+
+_PLACEHOLDER_SUBSTRINGS = (
+    "your_api_key",
+    "your-api-key",
+    "your_secret",
+    "your-secret",
+    "api_key_here",
+    "api-key-here",
+    "secret_here",
+    "secret-here",
+    "token_here",
+    "token-here",
+)
+
+
+def _split_identifier_parts(name: str) -> list[str]:
+    norm = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name)
+    return [p for p in re.split(r"[^A-Za-z0-9]+", norm.lower()) if p]
+
+
+def _is_secret_key_name(name: str) -> bool:
+    """True se o identificador/chave designa segredo, chave privada/API ou token de autenticação."""
+    parts = _split_identifier_parts(name)
+    if not parts:
+        return False
+    if parts[-1] in _SECRET_METADATA_SUFFIXES:
+        return False
+    if "secret" in parts:
+        return True
+    if any(p in _SECRET_KEY_PAIRS for p in parts):
+        return True
+    return any(parts[i] + parts[i + 1] in _SECRET_KEY_PAIRS for i in range(len(parts) - 1))
+
+
+def _is_placeholder_secret(candidate: str) -> bool:
+    low = candidate.lower()
+    if len(set(candidate)) == 1 and candidate[0] in "*.-_xX?#0":
+        return True
+    if re.match(r"^(?:[a-z0-9]+[_-]){1,3}[xX*0]{6,}$", candidate):
+        return True
+    if (candidate.startswith("<") and candidate.endswith(">")) or (
+        candidate.startswith("{") and candidate.endswith("}")
+    ):
+        return True
+    if low.startswith(_PLACEHOLDER_PREFIXES):
+        return True
+    if _PLACEHOLDER_EXACT_RE.match(low):
+        return True
+    return any(sub in low for sub in _PLACEHOLDER_SUBSTRINGS)
+
+
+def _is_hardcoded_secret_value(raw: str) -> bool:
+    """Valida se o literal atribuído a um identificador sensível parece um segredo real."""
+    val = raw.strip()
+    if not val:
+        return False
+    candidate = _SECRET_AUTH_SCHEME_RE.sub("", val, count=1)
+    if len(candidate) < 8 or "${" in candidate or "{{" in candidate or "%(" in candidate:
+        return False
+    if any(ch.isspace() for ch in candidate):
+        return False
+    if _NON_SECRET_URI_SCHEME_RE.search(candidate) or _NON_SECRET_PATH_RE.search(candidate):
+        return False
+    if _PURE_IDENTIFIER_VALUE_RE.match(candidate):
+        return False
+    return not _is_placeholder_secret(candidate)
+
+
+def _is_authorization_header_secret(key_name: str, val_str: str) -> bool:
+    """True quando cabeçalho Authorization recebe credencial literal com Bearer/Basic/Token."""
+    if key_name.strip().lower() != "authorization":
+        return False
+    if not _SECRET_AUTH_SCHEME_RE.match(val_str.strip()):
+        return False
+    return _is_hardcoded_secret_value(val_str)
+
+
+def _is_env_lookup_call(call_node: ast.Call, imports: dict[str, str]) -> bool:
+    resolved = _resolved_name(call_node.func, imports)
+    if resolved in ("os.getenv", "os.environ.get", "os.environ.setdefault"):
+        return True
+    return isinstance(call_node.func, ast.Attribute) and call_node.func.attr in (
+        "getenv",
+        "get",
+        "setdefault",
+    )
+
+
+def _is_field_spec_call(call_node: ast.Call) -> bool:
+    """Reconhece Pydantic Field(...) e dataclasses.field(...)."""
+    if isinstance(call_node.func, ast.Name):
+        return call_node.func.id in ("Field", "field")
+    if isinstance(call_node.func, ast.Attribute):
+        return call_node.func.attr in ("Field", "field")
+    return False
+
+
+def _extract_secret_candidates(
+    val_node: Optional[ast.AST],
+    doc_ids: set[int],
+    imports: dict[str, str],
+) -> list[tuple[str, ast.AST]]:
+    """Extrai literais candidatos (diretos, Field, fallback getenv/setdefault ou `or`)."""
+    if val_node is None:
+        return []
+    direct = _const_str(val_node, doc_ids)
+    if direct is not None:
+        return [(direct, val_node)]
+
+    if isinstance(val_node, ast.BoolOp) and isinstance(val_node.op, ast.Or):
+        items: list[tuple[str, ast.AST]] = []
+        for sub in val_node.values:
+            items.extend(_extract_secret_candidates(sub, doc_ids, imports))
+        return items
+
+    if isinstance(val_node, ast.IfExp):
+        return _extract_secret_candidates(val_node.body, doc_ids, imports) + (
+            _extract_secret_candidates(val_node.orelse, doc_ids, imports)
+        )
+
+    if isinstance(val_node, ast.Call):
+        if _is_env_lookup_call(val_node, imports):
+            fallback_node: Optional[ast.AST] = None
+            if len(val_node.args) >= 2:
+                fallback_node = val_node.args[1]
+            else:
+                for kw in val_node.keywords:
+                    if kw.arg == "default":
+                        fallback_node = kw.value
+                        break
+            return _extract_secret_candidates(fallback_node, doc_ids, imports)
+
+        if _is_field_spec_call(val_node):
+            default_node: Optional[ast.AST] = None
+            if val_node.args and not (
+                isinstance(val_node.args[0], ast.Constant) and val_node.args[0].value is Ellipsis
+            ):
+                default_node = val_node.args[0]
+            else:
+                for kw in val_node.keywords:
+                    if kw.arg == "default":
+                        default_node = kw.value
+                        break
+            return _extract_secret_candidates(default_node, doc_ids, imports)
+
+    return []
+
+
+def _docstring_constant_ids(tree: ast.AST) -> set[int]:
+    """Coleta IDs de nós ast.Constant que são docstrings de módulo, classe ou função."""
+    doc_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (
+                node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+                and isinstance(node.body[0].value.value, str)
+            ):
+                doc_ids.add(id(node.body[0].value))
+    return doc_ids
+
+
+def _extract_assign_key_names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, ast.Attribute):
+        return [target.attr]
+    if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
+        if isinstance(target.slice.value, str):
+            return [target.slice.value]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: list[str] = []
+        for elt in target.elts:
+            names.extend(_extract_assign_key_names(elt))
+        return names
+    return []
+
+
+def _iter_assign_pairs(
+    target: ast.AST, value: Optional[ast.AST]
+) -> list[tuple[ast.AST, Optional[ast.AST]]]:
+    """Pareia alvos e valores em atribuições (incluindo desempacotamento de tuplas/listas)."""
+    if (
+        isinstance(target, (ast.Tuple, ast.List))
+        and isinstance(value, (ast.Tuple, ast.List))
+        and len(target.elts) == len(value.elts)
+    ):
+        pairs: list[tuple[ast.AST, Optional[ast.AST]]] = []
+        for t_elt, v_elt in zip(target.elts, value.elts):
+            pairs.extend(_iter_assign_pairs(t_elt, v_elt))
+        return pairs
+    return [(target, value)]
+
+
+def _const_str(node: Optional[ast.AST], doc_ids: set[int]) -> Optional[str]:
+    if isinstance(node, ast.Constant) and id(node) not in doc_ids:
+        if isinstance(node.value, str):
+            return node.value
+        if isinstance(node.value, bytes) and b"\x00" not in node.value:
+            return node.value.decode("utf-8", errors="ignore")
+    return None
+
+
+def _check_hardcoded_secret(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-001: Segredo, chave de API ou token hardcoded em Python."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+    imports = _import_map(tree)
+
+    def add_hit(lineno: int, col_offset: int) -> None:
+        if lineno and lineno not in seen_lines:
+            seen_lines.add(lineno)
+            hits.append((lineno, col_offset + 1, None))
+
+    for node in ast.walk(tree):
+        # 1. Credenciais autoevidentes (prefixos sk-/ghp_/AKIA, PEM, JWT completo ou URI user:pass@)
+        raw_const = _const_str(node, doc_ids)
+        if raw_const is not None and (
+            _SECRET_TOKEN_PREFIX_RE.search(raw_const) or _SECRET_URI_CREDENTIAL_RE.search(raw_const)
+        ):
+            add_hit(getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
+            continue
+
+        # 2. Atribuição simples / tupla / subscript (inclui fallback em os.getenv / or / Field)
+        if isinstance(node, ast.Assign):
+            for raw_target in node.targets:
+                for sub_target, sub_val in _iter_assign_pairs(raw_target, node.value):
+                    key_names = _extract_assign_key_names(sub_target)
+                    cands = _extract_secret_candidates(sub_val, doc_ids, imports)
+                    if any(_is_secret_key_name(k) for k in key_names):
+                        for cand_str, cand_node in cands:
+                            if _is_hardcoded_secret_value(cand_str):
+                                add_hit(
+                                    getattr(cand_node, "lineno", node.lineno),
+                                    getattr(cand_node, "col_offset", node.col_offset),
+                                )
+                                break
+                    elif any(k.strip().lower() == "authorization" for k in key_names):
+                        for cand_str, cand_node in cands:
+                            if _is_authorization_header_secret("authorization", cand_str):
+                                add_hit(
+                                    getattr(cand_node, "lineno", node.lineno),
+                                    getattr(cand_node, "col_offset", node.col_offset),
+                                )
+                                break
+
+        # 3. Atribuição tipada: api_key: str = "..." (ou fallback inseguro)
+        elif isinstance(node, ast.AnnAssign):
+            key_names = _extract_assign_key_names(node.target)
+            if any(_is_secret_key_name(k) for k in key_names):
+                for cand_str, cand_node in _extract_secret_candidates(node.value, doc_ids, imports):
+                    if _is_hardcoded_secret_value(cand_str):
+                        add_hit(
+                            getattr(cand_node, "lineno", node.lineno),
+                            getattr(cand_node, "col_offset", node.col_offset),
+                        )
+                        break
+
+        # 4. Valores default em parâmetros de função / método (posicionais e keyword-only)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            pos_args = list(node.args.posonlyargs) + list(node.args.args)
+            n_def = len(node.args.defaults)
+            paired_defaults: list[tuple[ast.arg, Optional[ast.AST]]] = []
+            if n_def:
+                paired_defaults.extend(zip(pos_args[-n_def:], node.args.defaults))
+            paired_defaults.extend(zip(node.args.kwonlyargs, node.args.kw_defaults))
+            for arg_node, def_node in paired_defaults:
+                if def_node is not None and _is_secret_key_name(arg_node.arg):
+                    cands = _extract_secret_candidates(def_node, doc_ids, imports)
+                    for cand_str, cand_node in cands:
+                        if _is_hardcoded_secret_value(cand_str):
+                            add_hit(
+                                getattr(cand_node, "lineno", arg_node.lineno),
+                                getattr(cand_node, "col_offset", arg_node.col_offset),
+                            )
+                            break
+
+        # 5. Dicionários (inclusive multilinhas e cabeçalhos Authorization / X-API-Key)
+        elif isinstance(node, ast.Dict):
+            for key_node, val_node in zip(node.keys, node.values):
+                key_str = _const_str(key_node, doc_ids)
+                if key_str is None:
+                    continue
+                for cand_str, cand_node in _extract_secret_candidates(val_node, doc_ids, imports):
+                    if (
+                        _is_secret_key_name(key_str) and _is_hardcoded_secret_value(cand_str)
+                    ) or _is_authorization_header_secret(key_str, cand_str):
+                        add_hit(
+                            getattr(key_node, "lineno", getattr(cand_node, "lineno", node.lineno)),
+                            getattr(key_node, "col_offset", node.col_offset),
+                        )
+                        break
+
+        # 6. Argumentos nomeados e os.getenv("SECRET_KEY", "segredo-fallback") soltos
+        elif isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if kw.arg and _is_secret_key_name(kw.arg):
+                    cands = _extract_secret_candidates(kw.value, doc_ids, imports)
+                    for cand_str, cand_node in cands:
+                        if _is_hardcoded_secret_value(cand_str):
+                            add_hit(
+                                getattr(kw, "lineno", getattr(cand_node, "lineno", node.lineno)),
+                                getattr(kw, "col_offset", node.col_offset),
+                            )
+                            break
+            if _is_env_lookup_call(node, imports) and node.args:
+                env_key = _const_str(node.args[0], doc_ids)
+                if env_key is not None:
+                    cands = _extract_secret_candidates(node, doc_ids, imports)
+                    for cand_str, cand_node in cands:
+                        if (
+                            _is_secret_key_name(env_key) and _is_hardcoded_secret_value(cand_str)
+                        ) or _is_authorization_header_secret(env_key, cand_str):
+                            add_hit(
+                                getattr(cand_node, "lineno", node.lineno),
+                                getattr(cand_node, "col_offset", node.col_offset),
+                            )
+                            break
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("set", "append", "set_header", "add_header")
+                and len(node.args) >= 2
+            ):
+                hdr_key = _const_str(node.args[0], doc_ids)
+                if hdr_key is not None:
+                    cands = _extract_secret_candidates(node.args[1], doc_ids, imports)
+                    for cand_str, cand_node in cands:
+                        if (
+                            _is_secret_key_name(hdr_key) and _is_hardcoded_secret_value(cand_str)
+                        ) or _is_authorization_header_secret(hdr_key, cand_str):
+                            add_hit(
+                                getattr(cand_node, "lineno", node.lineno),
+                                getattr(cand_node, "col_offset", node.col_offset),
+                            )
+                            break
+
+    return hits
+
+
 AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]] = {
+    "hardcoded_secret": _check_hardcoded_secret,
     "unprotected_route": _check_unprotected_routes,
     "idor_route": _check_idor_routes,
     "unvalidated_input": _check_unvalidated_input,
@@ -1058,7 +1555,15 @@ def apply_ast_rules(
                 message=f"Erro de sintaxe Python na linha {exc.lineno}: {exc.msg}",
             )
         )
-        return findings, ignored, errors
+        if not exc.lineno or exc.lineno <= 1:
+            return findings, ignored, errors
+        prefix_src = "\n".join(content.splitlines()[: exc.lineno - 1])
+        if not prefix_src.strip():
+            return findings, ignored, errors
+        try:
+            tree = ast.parse(prefix_src, filename=file_path)
+        except Exception:
+            return findings, ignored, errors
     except (ValueError, RecursionError, MemoryError) as exc:
         # Entrada patológica (bytes nulos, aninhamento extremo): registra e segue, sem derrubar a análise.
         errors.append(
