@@ -2479,10 +2479,244 @@ def _check_insecure_random(
         scan_stmts(tree.body, set(), {}, False)
     return hits
 
+_JWT_DECODE_FUNCS = {
+    "jwt.decode",
+    "jwt.decode_complete",
+    "jwt.api_jwt.decode",
+    "jwt.api_jwt.decode_complete",
+    "jose.jwt.decode",
+}
+
+_JWT_ENCODE_FUNCS = {
+    "jwt.encode",
+    "jwt.api_jwt.encode",
+    "jose.jwt.encode",
+}
+
+_JWT_UNVERIFIED_FUNCS = {
+    "jwt.get_unverified_claims",
+    "jose.jwt.get_unverified_claims",
+}
+
+_JWT_INSTANCE_CTORS = {
+    "PyJWT",
+    "jwt.PyJWT",
+    "jwt.api_jwt.PyJWT",
+}
+
+
+def _is_falsy_verify_const(node: ast.AST) -> bool:
+    """True para literais falsy explícitos (False, 0, None) em flags de verificação JWT."""
+    return isinstance(node, ast.Constant) and (
+        node.value is False or node.value is None or (type(node.value) is int and node.value == 0)
+    )
+
+
+def _options_disables_signature(
+    node: ast.AST,
+    doc_ids: set[int],
+    local_exprs: dict[str, ast.AST],
+) -> bool:
+    """True se options contém verify_signature falsy (dict literal, dict() ou variável local)."""
+    target = local_exprs.get(node.id, node) if isinstance(node, ast.Name) else node
+    if isinstance(target, ast.Dict):
+        for key_node, val_node in zip(target.keys, target.values):
+            key_str = _const_str(key_node, doc_ids)
+            if key_str == "verify_signature" and _is_falsy_verify_const(val_node):
+                return True
+    elif isinstance(target, ast.Call) and _dotted_name(target.func) == "dict":
+        for kw in target.keywords:
+            if kw.arg == "verify_signature" and _is_falsy_verify_const(kw.value):
+                return True
+    return False
+
+
+def _algs_contains_none(
+    node: ast.AST,
+    doc_ids: set[int],
+    local_exprs: dict[str, ast.AST],
+) -> bool:
+    """True se algorithm/algorithms inclui 'none' (case-insensitive) em literal ou coleção."""
+    target = local_exprs.get(node.id, node) if isinstance(node, ast.Name) else node
+    raw_str = _const_str(target, doc_ids)
+    if raw_str is not None:
+        return raw_str.strip().lower() == "none"
+    if isinstance(target, (ast.List, ast.Tuple, ast.Set)):
+        for elt in target.elts:
+            elt_str = _const_str(elt, doc_ids)
+            if elt_str is not None and elt_str.strip().lower() == "none":
+                return True
+    return False
+
+
+def _classify_jwt_call(
+    call_node: ast.Call,
+    imports: dict[str, str],
+    jwt_instances: set[str],
+) -> Optional[str]:
+    """Classifica chamada JWT como 'decode', 'encode', 'unverified' ou None."""
+    resolved = _resolved_name(call_node.func, imports)
+    if resolved in _JWT_DECODE_FUNCS:
+        return "decode"
+    if resolved in _JWT_ENCODE_FUNCS:
+        return "encode"
+    if resolved in _JWT_UNVERIFIED_FUNCS:
+        return "unverified"
+
+    if isinstance(call_node.func, ast.Attribute):
+        method = call_node.func.attr
+        owner = call_node.func.value
+        is_jwt_inst = False
+        if isinstance(owner, ast.Name) and owner.id in jwt_instances:
+            is_jwt_inst = True
+        elif isinstance(owner, ast.Call):
+            if _resolved_name(owner.func, imports) in _JWT_INSTANCE_CTORS:
+                is_jwt_inst = True
+        if is_jwt_inst:
+            if method in ("decode", "decode_complete"):
+                return "decode"
+            if method == "encode":
+                return "encode"
+    return None
+
+
+def _check_insecure_jwt(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-017: JWT sem verificação de assinatura ou com algoritmo 'none' em Python."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+    imports = _import_map(tree)
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    def scan_stmts(
+        stmts: list[ast.stmt],
+        local_exprs: dict[str, ast.AST],
+        jwt_instances: set[str],
+    ) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                scan_stmts(stmt.body, dict(local_exprs), set(jwt_instances))
+                continue
+
+            child_blocks = _iter_child_blocks(stmt)
+            if child_blocks:
+                header_nodes: list[ast.AST] = []
+                for field_name, field_val in ast.iter_fields(stmt):
+                    if field_name in ("body", "orelse", "finalbody", "handlers", "cases"):
+                        continue
+                    if isinstance(field_val, ast.AST):
+                        header_nodes.extend(_iter_scope_nodes(field_val))
+                    elif isinstance(field_val, list):
+                        for item in field_val:
+                            if isinstance(item, ast.AST):
+                                header_nodes.extend(_iter_scope_nodes(item))
+                for sub in header_nodes:
+                    if isinstance(sub, ast.Call):
+                        _inspect_jwt_call(sub, local_exprs, jwt_instances)
+                for block in child_blocks:
+                    scan_stmts(block, local_exprs, jwt_instances)
+                continue
+
+            for sub in _iter_scope_nodes(stmt):
+                if isinstance(sub, ast.Assign):
+                    for raw_target in sub.targets:
+                        for sub_target, sub_val in _iter_assign_pairs(raw_target, sub.value):
+                            if isinstance(sub_target, ast.Name) and sub_val is not None:
+                                local_exprs[sub_target.id] = sub_val
+                                if (
+                                    isinstance(sub_val, ast.Call)
+                                    and _resolved_name(sub_val.func, imports)
+                                    in _JWT_INSTANCE_CTORS
+                                ):
+                                    jwt_instances.add(sub_target.id)
+                                else:
+                                    jwt_instances.discard(sub_target.id)
+
+                elif isinstance(sub, ast.AnnAssign):
+                    if isinstance(sub.target, ast.Name) and sub.value is not None:
+                        local_exprs[sub.target.id] = sub.value
+                        if (
+                            isinstance(sub.value, ast.Call)
+                            and _resolved_name(sub.value.func, imports) in _JWT_INSTANCE_CTORS
+                        ):
+                            jwt_instances.add(sub.target.id)
+                        else:
+                            jwt_instances.discard(sub.target.id)
+
+                elif isinstance(sub, ast.Call):
+                    _inspect_jwt_call(sub, local_exprs, jwt_instances)
+
+    def _inspect_jwt_call(
+        sub: ast.Call,
+        local_exprs: dict[str, ast.AST],
+        jwt_instances: set[str],
+    ) -> None:
+        kind = _classify_jwt_call(sub, imports, jwt_instances)
+        if kind is None:
+            return
+
+        if kind == "unverified":
+            add_hit(sub)
+            return
+
+        if kind == "encode":
+            alg_unsafe = any(
+                kw.arg == "algorithm" and _algs_contains_none(kw.value, doc_ids, local_exprs)
+                for kw in sub.keywords
+            )
+            if not alg_unsafe and len(sub.args) >= 3:
+                alg_unsafe = _algs_contains_none(sub.args[2], doc_ids, local_exprs)
+            if alg_unsafe:
+                add_hit(sub)
+            return
+
+        # kind == "decode"
+        unsafe = False
+        has_starargs = any(isinstance(a, ast.Starred) for a in sub.args)
+        has_kwargs_unpack = any(kw.arg is None for kw in sub.keywords)
+        kw_names = {kw.arg for kw in sub.keywords if kw.arg is not None}
+        has_key = len(sub.args) >= 2 or "key" in kw_names or has_starargs or has_kwargs_unpack
+        has_algs = (
+            len(sub.args) >= 3
+            or bool(kw_names & {"algorithms", "algorithm"})
+            or has_starargs
+            or has_kwargs_unpack
+        )
+        if not has_key and not has_algs:
+            unsafe = True
+        for kw in sub.keywords:
+            if kw.arg == "verify" and _is_falsy_verify_const(kw.value):
+                unsafe = True
+            elif kw.arg == "options" and _options_disables_signature(
+                kw.value, doc_ids, local_exprs
+            ):
+                unsafe = True
+            elif kw.arg in ("algorithms", "algorithm") and _algs_contains_none(
+                kw.value, doc_ids, local_exprs
+            ):
+                unsafe = True
+        if not unsafe and len(sub.args) >= 3:
+            if _algs_contains_none(sub.args[2], doc_ids, local_exprs):
+                unsafe = True
+        if unsafe:
+            add_hit(sub)
+
+    if isinstance(tree, ast.Module):
+        scan_stmts(tree.body, {}, set())
+    return hits
+
 AST_CHECK_REGISTRY: dict[
     str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]
 ] = { 
     "insecure_random": _check_insecure_random,
+    "insecure_jwt": _check_insecure_jwt,
     "hardcoded_secret": _check_hardcoded_secret,
     "plaintext_password": _check_plaintext_password,
     "weak_hash": _check_weak_hash,
