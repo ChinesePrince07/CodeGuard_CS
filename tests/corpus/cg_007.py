@@ -66,4 +66,120 @@ CASES: list[Case] = [
             return render_template("index.html", nome=nome)
         """,
     ),
+    # --- Etapa 6: outerHTML, insertAdjacentHTML, .html(), res.send, Markup, render_template_string e HTMLResponse ---
+    pos(
+        "CG-007",
+        "javascript",
+        "CG-007 pos: atribuição dinâmica em outerHTML",
+        """
+        function replaceBox(el, c) {
+            el.outerHTML = c;
+        }
+        """,
+    ),
+    pos(
+        "CG-007",
+        "javascript",
+        "CG-007 pos: uso de insertAdjacentHTML com conteúdo dinâmico",
+        """
+        function appendHtml(el, c) {
+            el.insertAdjacentHTML("beforeend", c);
+        }
+        """,
+    ),
+    pos(
+        "CG-007",
+        "javascript",
+        "CG-007 pos: jQuery .html() com variável",
+        """
+        function setHtml(c) {
+            $("#a").html(c);
+        }
+        """,
+    ),
+    pos(
+        "CG-007",
+        "javascript",
+        "CG-007 pos: XSS refletido em res.send() no Express",
+        """
+        app.get("/ola", (req, res) => {
+            res.send("<h1>" + req.query.n + "</h1>");
+        });
+        """,
+    ),
+    pos(
+        "CG-007",
+        "python",
+        "CG-007 pos: Markup() recebendo identificador variável",
+        """
+        from markupsafe import Markup
+
+        def render_badge(variavel):
+            return Markup(variavel)
+        """,
+    ),
+    pos(
+        "CG-007",
+        "python",
+        "CG-007 pos: render_template_string() com template variável",
+        """
+        from flask import render_template_string
+
+        def preview(tpl):
+            return render_template_string(tpl)
+        """,
+    ),
+    pos(
+        "CG-007",
+        "python",
+        "CG-007 pos: HTMLResponse() com f-string",
+        """
+        from fastapi.responses import HTMLResponse
+
+        def page(nome):
+            return HTMLResponse(f"<h1>{nome}</h1>")
+        """,
+    ),
+    neg(
+        "CG-007",
+        "python",
+        "CG-007 neg: Markup com literal estático é seguro",
+        """
+        from markupsafe import Markup
+
+        def ok_badge():
+            return Markup("<b>ok</b>")
+        """,
+    ),
+    neg(
+        "CG-007",
+        "javascript",
+        "CG-007 neg: jQuery .html() com texto literal estático",
+        """
+        function setStaticHtml() {
+            $("#a").html("texto");
+        }
+        """,
+    ),
+    neg(
+        "CG-007",
+        "javascript",
+        "CG-007 neg: res.send() enviando JSON.stringify",
+        """
+        app.get("/api", (req, res) => {
+            res.send(JSON.stringify(x));
+        });
+        """,
+    ),
+    neg(
+        "CG-007",
+        "python",
+        "CG-007 neg: escape() explícito de conteúdo",
+        """
+        from markupsafe import escape
+
+        def safe_out(c):
+            return escape(c)
+        """,
+    ),
 ]

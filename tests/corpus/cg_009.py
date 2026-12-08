@@ -68,4 +68,41 @@ CASES: list[Case] = [
         aviso = "Evite usar pickle.loads(data) com dados externos"
         """,
     ),
+    # --- Etapa 6: pandas.read_pickle (com alias), jsonpickle.decode, shelve.open e pickle.dumps ---
+    pos(
+        "CG-009",
+        "python",
+        "CG-009 pos: pandas.read_pickle com alias pd",
+        """
+        import pandas as pd
+
+        def carregar_df(p):
+            return pd.read_pickle(p)
+        """,
+    ),
+    pos(
+        "CG-009",
+        "python",
+        "CG-009 pos: jsonpickle.decode e shelve.open",
+        """
+        import jsonpickle
+        import shelve
+
+        def restaurar_estado(payload, caminho):
+            obj = jsonpickle.decode(payload)
+            db = shelve.open(caminho)
+            return obj, db
+        """,
+    ),
+    neg(
+        "CG-009",
+        "python",
+        "CG-009 neg: pickle.dumps apenas serializa (não desserializa)",
+        """
+        import pickle
+
+        def serializar(obj):
+            return pickle.dumps(obj)
+        """,
+    ),
 ]

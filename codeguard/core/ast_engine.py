@@ -921,7 +921,19 @@ def _check_command_injection(tree: ast.AST, lines: list[str]) -> list[tuple[int,
 
 _PICKLE_LIKE_MODULES = {"pickle", "cPickle", "marshal", "dill"}
 _SAFE_YAML_LOADERS = {"SafeLoader", "CSafeLoader"}
-
+_UNSAFE_DESERIALIZATION_CALLS = {
+    ("pickle", "load"),
+    ("pickle", "loads"),
+    ("cPickle", "load"),
+    ("cPickle", "loads"),
+    ("marshal", "load"),
+    ("marshal", "loads"),
+    ("dill", "load"),
+    ("dill", "loads"),
+    ("jsonpickle", "decode"),
+    ("shelve", "open"),
+    ("pandas", "read_pickle"),
+}
 
 def _loader_name(node: ast.AST) -> str:
     if isinstance(node, ast.Name):
@@ -932,14 +944,14 @@ def _loader_name(node: ast.AST) -> str:
 
 
 def _check_unsafe_deserialization(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
-    """CG-009: pickle/cPickle/marshal/dill.load(s), yaml.unsafe_load e yaml.load sem SafeLoader."""
+    """CG-009: pickle/cPickle/marshal/dill, jsonpickle.decode, shelve.open, pandas.read_pickle e yaml.load sem SafeLoader."""
     hits: list[tuple[int, int, Optional[str]]] = []
     imports = _import_map(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         module, _, func = _resolved_name(node.func, imports).rpartition(".")
-        if module in _PICKLE_LIKE_MODULES and func in ("load", "loads"):
+        if (module, func) in _UNSAFE_DESERIALIZATION_CALLS:
             hits.append((node.lineno, node.col_offset + 1, None))
         elif module == "yaml" and func in ("unsafe_load", "unsafe_load_all"):
             hits.append((node.lineno, node.col_offset + 1, None))
