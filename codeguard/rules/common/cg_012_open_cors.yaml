@@ -5,14 +5,21 @@ severity: medium
 category: A05:2021 - Security Misconfiguration
 cwe: CWE-942
 phase: MVP
-engine: regex
+engine: hybrid
+ast_check: open_cors
 patterns:
-  - '(?i)Access-Control-Allow-Origin["'']?\s*[:,]\s*["'']\*["'']'
-  - '(?i)\borigins?\s*[:=]\s*\[?\s*["'']\*["'']'
-  - '\bapp\.use\s*\(\s*cors\s*\(\s*\)\s*\)'
-  - '\bCORS\s*\(\s*app\s*\)'
-description: Configurar CORS aberto para qualquer origem (*) expõe respostas de APIs para scripts executados em páginas de terceiros, podendo vazar dados sensíveis se combinado com credenciais ou redes internas.
-recommendation: Restrinja explicitamente a lista de origens confiáveis (allowlist de domínios específicos) nas configurações de CORS.
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b[A-Za-z_$][A-Za-z0-9_$]*\.(?:use\s*\(\s*cors\s*\(\s*(?:\{\s*\})?\s*\)\s*\)|enableCors\s*\(\s*(?:\{\s*\})?\s*\))'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\borigins?\s*:\s*(?:\[\s*["''`]\*["''`]\s*\]|["''`]\*["''`]|true\b)'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:setHeader|header|set|append)\s*\(\s*["''`](?i:Access-Control-Allow-Origin)["''`]\s*,\s*["''`]\*["''`]'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?["''`]?(?i:Access-Control-Allow-Origin)["''`]?\s*:\s*["''`]\*["''`]'
+description: >
+  Configurar CORS aberto para qualquer origem (*) ou refletir qualquer origem (origin: true)
+  expõe respostas de APIs para scripts em páginas de terceiros, podendo vazar dados sensíveis
+  quando combinado com credenciais ou redes internas. Em Python a detecção é estrutural via AST
+  (Flask-CORS, FastAPI/Starlette, Django e headers HTTP); em JavaScript atua linha a linha por regex.
+recommendation: >
+  Restrinja explicitamente a lista de origens confiáveis (allowlist de domínios específicos)
+  nas configurações de CORS e evite wildcards (*) ou origin: true.
 bad_example: 'app.use(cors({ origin: "*" }));'
 good_example: 'app.use(cors({ origin: ["https://app.seudominio.com.br"] }));'
 references:

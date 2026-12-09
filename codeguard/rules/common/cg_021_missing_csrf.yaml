@@ -5,14 +5,22 @@ severity: medium
 category: A01:2021 - Broken Access Control
 cwe: CWE-352
 phase: Completa
-engine: regex
+engine: hybrid
+ast_check: missing_csrf
 patterns:
-  - '\bWTF_CSRF_ENABLED(?:["'']\s*\])?\s*[:=]\s*False\b'
-  - '@csrf[._]exempt\b'
-  - '\bcsrf\s*=\s*False\b'
-  - '(?i)\bignoreMethods\s*:\s*\[[^\]]*["''](?:POST|PUT|DELETE|PATCH)["'']'
-description: Desabilitar a verificação de token CSRF permite que sites maliciosos disparem requisições autenticadas em nome da vítima sem o consentimento dela, caso a sessão use cookies.
-recommendation: Mantenha a proteção CSRF globalmente ativa (Flask-WTF CSRFProtect, Django CSRF middleware ou tokens anti-CSRF sincronizados somados a cookies SameSite).
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\bignored?Methods\s*:\s*\[[^\]]*["''`](?i:POST|PUT|DELETE|PATCH)["''`]'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:csrf|csrfProtection)\s*:\s*false\b'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\bcsrf\s*:\s*\{[^}]*\benabled\s*:\s*false\b'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b[A-Za-z_$][A-Za-z0-9_$]*\.disable\s*\(\s*["''`]csrf["''`]\s*\)'
+description: >
+  Desabilitar a verificação de token CSRF permite que sites maliciosos disparem requisições
+  autenticadas em nome da vítima sem o consentimento dela quando a sessão usa cookies. Em Python
+  a detecção é estrutural via AST (Flask-WTF, Django e WTForms); em JavaScript atua linha a linha
+  por expressão regular.
+recommendation: >
+  Mantenha a proteção CSRF globalmente ativa (Flask-WTF CSRFProtect, Django CSRF middleware ou
+  tokens anti-CSRF sincronizados somados a cookies SameSite) e evite isentar rotas ou ignorar
+  métodos que alteram estado (POST, PUT, DELETE, PATCH).
 bad_example: 'app.config["WTF_CSRF_ENABLED"] = False'
 good_example: 'app.config["WTF_CSRF_ENABLED"] = True'
 references:

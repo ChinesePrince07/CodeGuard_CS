@@ -5,13 +5,22 @@ severity: medium
 category: A05:2021 - Security Misconfiguration
 cwe: CWE-489
 phase: MVP
-engine: regex
+engine: hybrid
+ast_check: debug_mode
 patterns:
-  - '\bapp\.run\s*\([^)]*\bdebug\s*=\s*True\b'
-  - '^\s*DEBUG\s*=\s*True\b'
-  - '\bapp\.set\s*\(\s*["'']env["'']\s*,\s*["'']development["'']\s*\)'
-description: Executar a aplicação com debug ativo em ambientes expostos revela variáveis internas, stack traces detalhados e, no caso do Werkzeug/Flask, pode expor um console interativo de execução de código.
-recommendation: Desabilite o modo debug por padrão no código e controle-o exclusivamente por variável de ambiente restrita ao ambiente local.
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b[A-Za-z_$][A-Za-z0-9_$]*\.(?:set\s*\(\s*(?:["''`]env["''`]\s*,\s*["''`]development["''`]|["''`]debug["''`]\s*,\s*true)\s*\)|enable\s*\(\s*["''`]debug["''`]\s*\))'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\bprocess\.env(?:\.NODE_ENV|\[\s*["''`]NODE_ENV["''`]\s*\])\s*=(?!=)\s*["''`]development["''`]'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\bDEBUG\s*(?::|=(?!=))\s*true\b'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:dumpExceptions|showStack)\s*:\s*true\b'
+description: >
+  Executar a aplicação com modo debug ativo em ambientes expostos revela variáveis internas,
+  stack traces detalhados e, no caso do Werkzeug/Flask, pode expor um console interativo de
+  execução de código. Em Python a detecção é estrutural via AST (Flask, Django, FastAPI,
+  Starlette e Werkzeug); em JavaScript a análise atua linha a linha por expressão regular.
+recommendation: >
+  Desabilite o modo debug por padrão no código e controle-o exclusivamente por variável de
+  ambiente restrita ao ambiente local (ex.: DEBUG = os.getenv("DEBUG", "false").lower() == "true"
+  ou NODE_ENV=production).
 bad_example: 'app.run(host="0.0.0.0", debug=True)'
 good_example: 'app.run(host="0.0.0.0", debug=False)'
 references:
