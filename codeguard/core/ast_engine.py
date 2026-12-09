@@ -1021,7 +1021,1709 @@ def _check_sensitive_log(tree: ast.AST, lines: list[str]) -> list[tuple[int, int
     return hits
 
 
-AST_CHECK_REGISTRY: dict[str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]] = {
+_SECRET_TOKEN_PREFIX_RE = re.compile(
+    r"(?:\b(?:"
+    r"sk-(?:live-|test-|proj-)?(?![xX*0_-]{8,}\b)[A-Za-z0-9_-]{14,}"
+    r"|[sr]k_(?:live|test)_(?![xX*0_-]{8,}\b)[A-Za-z0-9]{16,}"
+    r"|gh[pousr]_(?![xX*0_-]{8,}\b)[A-Za-z0-9]{20,}"
+    r"|github_pat_(?![xX*0_-]{8,}\b)[A-Za-z0-9_]{20,}"
+    r"|glpat-(?![xX*0_-]{8,}\b)[A-Za-z0-9_-]{20,}"
+    r"|npm_(?![xX*0_-]{8,}\b)[A-Za-z0-9]{20,}"
+    r"|pypi-(?![xX*0_-]{8,}\b)[A-Za-z0-9_-]{20,}"
+    r"|SG\.(?![xX*0_-]{8,}\b)[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"
+    r"|AKIA(?![X0]{8,}\b)[0-9A-Z]{16}"
+    r"|AIza(?![xX*0_-]{8,}\b)[0-9A-Za-z_-]{35}"
+    r"|xox[baprs]-(?![xX*0_-]{8,}\b)[0-9A-Za-z-]{10,}"
+    r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r")\b"
+    r"|-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP)\s+)?PRIVATE KEY-----)"
+)
+
+_SECRET_URI_CREDENTIAL_RE = re.compile(
+    r"\b[a-z][a-z0-9+.-]*://[^:/\s\"'@]+:"
+    r"(?!(?i:\$\{|\{\{|%24|<|changeme|password@|pass@|secret@|your[_-]))"
+    r"[^@\s\"']{6,}@[A-Za-z0-9._-]+"
+)
+
+_SECRET_AUTH_SCHEME_RE = re.compile(r"^(?:Bearer|Basic|Token)\s+", re.IGNORECASE)
+
+_NON_SECRET_URI_SCHEME_RE = re.compile(
+    r"^(?:https?://|wss?://|ftp://|arn:aws:|vault://|gcp-secret://)",
+    re.IGNORECASE,
+)
+
+_NON_SECRET_PATH_RE = re.compile(
+    r"(?:^(?:[A-Za-z]:[\\/]+|\.\.?/|~/(?=[A-Za-z0-9._-]+/)"
+    r"|/(?:etc|run|var|opt|usr|home|tmp|srv|app|config|secrets|certs|keys)/)"
+    r"|\.(?:pem|key|p8|der|asc|gpg|kdbx|crt|cer|p12|pfx|jks|pub|env|ya?ml|json|toml|ini|cfg)$)",
+    re.IGNORECASE,
+)
+
+_PURE_IDENTIFIER_VALUE_RE = re.compile(
+    r"^(?:[a-z]+(?:_[a-z]+)+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|\$[A-Za-z_][A-Za-z0-9_]*)$"
+)
+
+_SECRET_METADATA_SUFFIXES = {
+    "env",
+    "var",
+    "header",
+    "headers",
+    "name",
+    "field",
+    "param",
+    "url",
+    "uri",
+    "path",
+    "file",
+    "dir",
+    "filename",
+    "filepath",
+    "location",
+    "endpoint",
+    "endpoints",
+    "arn",
+    "arns",
+    "id",
+    "ids",
+    "ref",
+    "alias",
+    "scope",
+    "scopes",
+    "cookie",
+    "prefix",
+    "suffix",
+    "encoding",
+    "format",
+    "issuer",
+    "audience",
+    "subject",
+    "claim",
+    "claims",
+    "namespace",
+    "mount",
+    "version",
+    "provider",
+    "column",
+    "table",
+    "schema",
+    "selector",
+    "pattern",
+    "regex",
+    "msg",
+    "message",
+    "error",
+    "label",
+    "hint",
+    "prompt",
+    "help",
+    "doc",
+    "type",
+    "alg",
+    "algorithm",
+    "length",
+    "len",
+    "size",
+    "ttl",
+    "exp",
+    "timeout",
+    "count",
+}
+
+_SECRET_KEY_PAIRS = {
+    "apikey",
+    "secretkey",
+    "privatekey",
+    "signingkey",
+    "encryptionkey",
+    "masterkey",
+    "clientsecret",
+    "accesstoken",
+    "authtoken",
+    "bearertoken",
+    "refreshtoken",
+    "jwttoken",
+    "apitoken",
+    "sessiontoken",
+    "webhooktoken",
+    "bottoken",
+    "slacktoken",
+}
+
+_PLACEHOLDER_PREFIXES = (
+    "your_",
+    "your-",
+    "<",
+    "replace_",
+    "replace-",
+    "insert_",
+    "insert-",
+    "enter_",
+    "put_",
+    "todo",
+    "fixme",
+    "dummy",
+    "mock",
+    "fake",
+    "sample",
+    "example",
+    "placeholder",
+)
+
+_PLACEHOLDER_EXACT_RE = re.compile(
+    r"^(?:changeme|change[_-]?me|replace[_-]?me|none|null|undefined|empty|disabled|not[_-]?set)"
+    r"[0-9!._-]*$",
+    re.IGNORECASE,
+)
+
+_PLACEHOLDER_SUBSTRINGS = (
+    "your_api_key",
+    "your-api-key",
+    "your_secret",
+    "your-secret",
+    "api_key_here",
+    "api-key-here",
+    "secret_here",
+    "secret-here",
+    "token_here",
+    "token-here",
+)
+
+
+def _split_identifier_parts(name: str) -> list[str]:
+    norm = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name)
+    return [p for p in re.split(r"[^A-Za-z0-9]+", norm.lower()) if p]
+
+
+def _is_secret_key_name(name: str) -> bool:
+    """True se o identificador/chave designa segredo, chave privada/API ou token de autenticação."""
+    parts = _split_identifier_parts(name)
+    if not parts:
+        return False
+    if parts[-1] in _SECRET_METADATA_SUFFIXES:
+        return False
+    if "secret" in parts:
+        return True
+    if any(p in _SECRET_KEY_PAIRS for p in parts):
+        return True
+    return any(parts[i] + parts[i + 1] in _SECRET_KEY_PAIRS for i in range(len(parts) - 1))
+
+
+def _is_placeholder_secret(candidate: str) -> bool:
+    low = candidate.lower()
+    if len(set(candidate)) == 1 and candidate[0] in "*.-_xX?#0":
+        return True
+    if re.match(r"^(?:[a-z0-9]+[_-]){1,3}[xX*0]{6,}$", candidate):
+        return True
+    if (candidate.startswith("<") and candidate.endswith(">")) or (
+        candidate.startswith("{") and candidate.endswith("}")
+    ):
+        return True
+    if low.startswith(_PLACEHOLDER_PREFIXES):
+        return True
+    if _PLACEHOLDER_EXACT_RE.match(low):
+        return True
+    return any(sub in low for sub in _PLACEHOLDER_SUBSTRINGS)
+
+
+def _is_hardcoded_secret_value(raw: str) -> bool:
+    """Valida se o literal atribuído a um identificador sensível parece um segredo real."""
+    val = raw.strip()
+    if not val:
+        return False
+    candidate = _SECRET_AUTH_SCHEME_RE.sub("", val, count=1)
+    if len(candidate) < 8 or "${" in candidate or "{{" in candidate or "%(" in candidate:
+        return False
+    if any(ch.isspace() for ch in candidate):
+        return False
+    if _NON_SECRET_URI_SCHEME_RE.search(candidate) or _NON_SECRET_PATH_RE.search(candidate):
+        return False
+    if _PURE_IDENTIFIER_VALUE_RE.match(candidate):
+        return False
+    return not _is_placeholder_secret(candidate)
+
+
+def _is_authorization_header_secret(key_name: str, val_str: str) -> bool:
+    """True quando cabeçalho Authorization recebe credencial literal com Bearer/Basic/Token."""
+    if key_name.strip().lower() != "authorization":
+        return False
+    if not _SECRET_AUTH_SCHEME_RE.match(val_str.strip()):
+        return False
+    return _is_hardcoded_secret_value(val_str)
+
+
+def _is_env_lookup_call(call_node: ast.Call, imports: dict[str, str]) -> bool:
+    resolved = _resolved_name(call_node.func, imports)
+    if resolved in ("os.getenv", "os.environ.get", "os.environ.setdefault"):
+        return True
+    return isinstance(call_node.func, ast.Attribute) and call_node.func.attr in (
+        "getenv",
+        "get",
+        "setdefault",
+    )
+
+
+def _is_field_spec_call(call_node: ast.Call) -> bool:
+    """Reconhece Pydantic Field(...) e dataclasses.field(...)."""
+    if isinstance(call_node.func, ast.Name):
+        return call_node.func.id in ("Field", "field")
+    if isinstance(call_node.func, ast.Attribute):
+        return call_node.func.attr in ("Field", "field")
+    return False
+
+
+def _extract_secret_candidates(
+    val_node: Optional[ast.AST],
+    doc_ids: set[int],
+    imports: dict[str, str],
+) -> list[tuple[str, ast.AST]]:
+    """Extrai literais candidatos (diretos, Field, fallback getenv/setdefault ou `or`)."""
+    if val_node is None:
+        return []
+    direct = _const_str(val_node, doc_ids)
+    if direct is not None:
+        return [(direct, val_node)]
+
+    if isinstance(val_node, ast.BoolOp) and isinstance(val_node.op, ast.Or):
+        items: list[tuple[str, ast.AST]] = []
+        for sub in val_node.values:
+            items.extend(_extract_secret_candidates(sub, doc_ids, imports))
+        return items
+
+    if isinstance(val_node, ast.IfExp):
+        return _extract_secret_candidates(val_node.body, doc_ids, imports) + (
+            _extract_secret_candidates(val_node.orelse, doc_ids, imports)
+        )
+
+    if isinstance(val_node, ast.Call):
+        if _is_env_lookup_call(val_node, imports):
+            fallback_node: Optional[ast.AST] = None
+            if len(val_node.args) >= 2:
+                fallback_node = val_node.args[1]
+            else:
+                for kw in val_node.keywords:
+                    if kw.arg == "default":
+                        fallback_node = kw.value
+                        break
+            return _extract_secret_candidates(fallback_node, doc_ids, imports)
+
+        if _is_field_spec_call(val_node):
+            default_node: Optional[ast.AST] = None
+            if val_node.args and not (
+                isinstance(val_node.args[0], ast.Constant) and val_node.args[0].value is Ellipsis
+            ):
+                default_node = val_node.args[0]
+            else:
+                for kw in val_node.keywords:
+                    if kw.arg == "default":
+                        default_node = kw.value
+                        break
+            return _extract_secret_candidates(default_node, doc_ids, imports)
+
+    return []
+
+
+def _docstring_constant_ids(tree: ast.AST) -> set[int]:
+    """Coleta IDs de nós ast.Constant que são docstrings de módulo, classe ou função."""
+    doc_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (
+                node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+                and isinstance(node.body[0].value.value, str)
+            ):
+                doc_ids.add(id(node.body[0].value))
+    return doc_ids
+
+
+def _extract_assign_key_names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, ast.Attribute):
+        return [target.attr]
+    if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
+        if isinstance(target.slice.value, str):
+            return [target.slice.value]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: list[str] = []
+        for elt in target.elts:
+            names.extend(_extract_assign_key_names(elt))
+        return names
+    return []
+
+
+def _iter_assign_pairs(
+    target: ast.AST, value: Optional[ast.AST]
+) -> list[tuple[ast.AST, Optional[ast.AST]]]:
+    """Pareia alvos e valores em atribuições (incluindo desempacotamento de tuplas/listas)."""
+    if (
+        isinstance(target, (ast.Tuple, ast.List))
+        and isinstance(value, (ast.Tuple, ast.List))
+        and len(target.elts) == len(value.elts)
+    ):
+        pairs: list[tuple[ast.AST, Optional[ast.AST]]] = []
+        for t_elt, v_elt in zip(target.elts, value.elts):
+            pairs.extend(_iter_assign_pairs(t_elt, v_elt))
+        return pairs
+    return [(target, value)]
+
+
+def _const_str(node: Optional[ast.AST], doc_ids: set[int]) -> Optional[str]:
+    if isinstance(node, ast.Constant) and id(node) not in doc_ids:
+        if isinstance(node.value, str):
+            return node.value
+        if isinstance(node.value, bytes) and b"\x00" not in node.value:
+            return node.value.decode("utf-8", errors="ignore")
+    return None
+
+
+def _check_hardcoded_secret(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-001: Segredo, chave de API ou token hardcoded em Python."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+    imports = _import_map(tree)
+
+    def add_hit(lineno: int, col_offset: int) -> None:
+        if lineno and lineno not in seen_lines:
+            seen_lines.add(lineno)
+            hits.append((lineno, col_offset + 1, None))
+
+    for node in ast.walk(tree):
+        # 1. Credenciais autoevidentes (prefixos sk-/ghp_/AKIA, PEM, JWT completo ou URI user:pass@)
+        raw_const = _const_str(node, doc_ids)
+        if raw_const is not None and (
+            _SECRET_TOKEN_PREFIX_RE.search(raw_const) or _SECRET_URI_CREDENTIAL_RE.search(raw_const)
+        ):
+            add_hit(getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
+            continue
+
+        # 2. Atribuição simples / tupla / subscript (inclui fallback em os.getenv / or / Field)
+        if isinstance(node, ast.Assign):
+            for raw_target in node.targets:
+                for sub_target, sub_val in _iter_assign_pairs(raw_target, node.value):
+                    key_names = _extract_assign_key_names(sub_target)
+                    cands = _extract_secret_candidates(sub_val, doc_ids, imports)
+                    if any(_is_secret_key_name(k) for k in key_names):
+                        for cand_str, cand_node in cands:
+                            if _is_hardcoded_secret_value(cand_str):
+                                add_hit(
+                                    getattr(cand_node, "lineno", node.lineno),
+                                    getattr(cand_node, "col_offset", node.col_offset),
+                                )
+                                break
+                    elif any(k.strip().lower() == "authorization" for k in key_names):
+                        for cand_str, cand_node in cands:
+                            if _is_authorization_header_secret("authorization", cand_str):
+                                add_hit(
+                                    getattr(cand_node, "lineno", node.lineno),
+                                    getattr(cand_node, "col_offset", node.col_offset),
+                                )
+                                break
+
+        # 3. Atribuição tipada: api_key: str = "..." (ou fallback inseguro)
+        elif isinstance(node, ast.AnnAssign):
+            key_names = _extract_assign_key_names(node.target)
+            if any(_is_secret_key_name(k) for k in key_names):
+                for cand_str, cand_node in _extract_secret_candidates(node.value, doc_ids, imports):
+                    if _is_hardcoded_secret_value(cand_str):
+                        add_hit(
+                            getattr(cand_node, "lineno", node.lineno),
+                            getattr(cand_node, "col_offset", node.col_offset),
+                        )
+                        break
+
+        # 4. Valores default em parâmetros de função / método (posicionais e keyword-only)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            pos_args = list(node.args.posonlyargs) + list(node.args.args)
+            n_def = len(node.args.defaults)
+            paired_defaults: list[tuple[ast.arg, Optional[ast.AST]]] = []
+            if n_def:
+                paired_defaults.extend(zip(pos_args[-n_def:], node.args.defaults))
+            paired_defaults.extend(zip(node.args.kwonlyargs, node.args.kw_defaults))
+            for arg_node, def_node in paired_defaults:
+                if def_node is not None and _is_secret_key_name(arg_node.arg):
+                    cands = _extract_secret_candidates(def_node, doc_ids, imports)
+                    for cand_str, cand_node in cands:
+                        if _is_hardcoded_secret_value(cand_str):
+                            add_hit(
+                                getattr(cand_node, "lineno", arg_node.lineno),
+                                getattr(cand_node, "col_offset", arg_node.col_offset),
+                            )
+                            break
+
+        # 5. Dicionários (inclusive multilinhas e cabeçalhos Authorization / X-API-Key)
+        elif isinstance(node, ast.Dict):
+            for key_node, val_node in zip(node.keys, node.values):
+                key_str = _const_str(key_node, doc_ids)
+                if key_str is None:
+                    continue
+                for cand_str, cand_node in _extract_secret_candidates(val_node, doc_ids, imports):
+                    if (
+                        _is_secret_key_name(key_str) and _is_hardcoded_secret_value(cand_str)
+                    ) or _is_authorization_header_secret(key_str, cand_str):
+                        add_hit(
+                            getattr(key_node, "lineno", getattr(cand_node, "lineno", node.lineno)),
+                            getattr(key_node, "col_offset", node.col_offset),
+                        )
+                        break
+
+        # 6. Argumentos nomeados e os.getenv("SECRET_KEY", "segredo-fallback") soltos
+        elif isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if kw.arg and _is_secret_key_name(kw.arg):
+                    cands = _extract_secret_candidates(kw.value, doc_ids, imports)
+                    for cand_str, cand_node in cands:
+                        if _is_hardcoded_secret_value(cand_str):
+                            add_hit(
+                                getattr(kw, "lineno", getattr(cand_node, "lineno", node.lineno)),
+                                getattr(kw, "col_offset", node.col_offset),
+                            )
+                            break
+            if _is_env_lookup_call(node, imports) and node.args:
+                env_key = _const_str(node.args[0], doc_ids)
+                if env_key is not None:
+                    cands = _extract_secret_candidates(node, doc_ids, imports)
+                    for cand_str, cand_node in cands:
+                        if (
+                            _is_secret_key_name(env_key) and _is_hardcoded_secret_value(cand_str)
+                        ) or _is_authorization_header_secret(env_key, cand_str):
+                            add_hit(
+                                getattr(cand_node, "lineno", node.lineno),
+                                getattr(cand_node, "col_offset", node.col_offset),
+                            )
+                            break
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("set", "append", "set_header", "add_header")
+                and len(node.args) >= 2
+            ):
+                hdr_key = _const_str(node.args[0], doc_ids)
+                if hdr_key is not None:
+                    cands = _extract_secret_candidates(node.args[1], doc_ids, imports)
+                    for cand_str, cand_node in cands:
+                        if (
+                            _is_secret_key_name(hdr_key) and _is_hardcoded_secret_value(cand_str)
+                        ) or _is_authorization_header_secret(hdr_key, cand_str):
+                            add_hit(
+                                getattr(cand_node, "lineno", node.lineno),
+                                getattr(cand_node, "col_offset", node.col_offset),
+                            )
+                            break
+
+    return hits
+
+
+_PASSWORD_WORDS = {"password", "passwd", "pwd", "senha", "passphrase"}
+
+_PASSWORD_HASH_PARTS = {
+    "hash",
+    "hashed",
+    "digest",
+    "encrypted",
+    "cipher",
+    "ciphertext",
+    "salt",
+    "bcrypt",
+    "argon2",
+    "pbkdf2",
+    "scrypt",
+    "hmac",
+}
+
+_PASSWORD_METADATA_SUFFIXES = _SECRET_METADATA_SUFFIXES | {
+    "policy",
+    "rules",
+    "strength",
+    "score",
+    "validator",
+    "validators",
+    "min",
+    "max",
+}
+
+_PASSWORD_CONFIRM_PARTS = {
+    "confirm",
+    "confirmation",
+    "confirmar",
+    "confirmacao",
+    "repeat",
+    "repeated",
+    "retype",
+    "again",
+    "password2",
+    "senha2",
+    "pwd2",
+}
+
+_PASSWORD_HASH_VALUE_RE = re.compile(
+    r"^(?:"
+    r"\$2[abxy]\$\d{2}\$.{15,}"
+    r"|\$argon2(?:i|d|id)\$"
+    r"|\$(?:1|5|6|y)\$"
+    r"|(?:pbkdf2|scrypt|bcrypt|argon2)[_:]"
+    r"|sha(?:256|512)\$"
+    r"|[0-9a-fA-F]{64}$|[0-9a-fA-F]{128}$"
+    r")",
+    re.IGNORECASE,
+)
+
+_PASSWORD_ENV_OR_UNIX_PATH_RE = re.compile(
+    r"^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"
+    r"|\$[A-Za-z_][A-Za-z0-9_]*"
+    r"|/[A-Za-z0-9._-]+/[A-Za-z0-9._/-]*)$"
+)
+
+_PASSWORD_PLACEHOLDER_SUBSTRINGS = (
+    "your_password",
+    "your-password",
+    "password_here",
+    "password-here",
+    "senha_aqui",
+    "senha-aqui",
+)
+
+
+def _is_password_key_name(name: str) -> bool:
+    """True se o identificador/chave designa senha em texto puro (e não hash ou metadado)."""
+    parts = _split_identifier_parts(name)
+    if not parts:
+        return False
+    if any(p in _PASSWORD_HASH_PARTS for p in parts):
+        return False
+    if parts[-1] in _PASSWORD_METADATA_SUFFIXES:
+        return False
+    return any(p in _PASSWORD_WORDS for p in parts)
+
+
+def _is_password_placeholder(val: str) -> bool:
+    low = val.lower()
+    if len(set(val)) == 1 and val[0] in "*.-_xX?#0":
+        return True
+    if (val.startswith("<") and val.endswith(">")) or (
+        val.startswith("{") and val.endswith("}")
+    ):
+        return True
+    if low.startswith(("your_", "your-", "<", "insert_", "replace_")):
+        return True
+    if low in ("none", "null", "undefined", "empty", "disabled", "not_set"):
+        return True
+    return any(sub in low for sub in _PASSWORD_PLACEHOLDER_SUBSTRINGS)
+
+
+def _is_plaintext_password_value(raw: str, *, min_len: int = 4) -> bool:
+    """True se o literal atribuído/comparado representa uma senha em texto puro."""
+    val = raw.strip()
+    if len(val) < min_len or "${" in val or "{{" in val or "%(" in val:
+        return False
+    if any(ch.isspace() for ch in val):
+        return False
+    if _PASSWORD_HASH_VALUE_RE.search(val):
+        return False
+    if _NON_SECRET_URI_SCHEME_RE.search(val) or _NON_SECRET_PATH_RE.search(val):
+        return False
+    if _PASSWORD_ENV_OR_UNIX_PATH_RE.match(val):
+        return False
+    return not _is_password_placeholder(val)
+
+
+def _password_expr_info(expr: ast.AST, doc_ids: set[int]) -> tuple[bool, list[str]]:
+    """Analisa se `expr` referencia uma senha (desembrulhando .strip/.encode/.data)."""
+    if isinstance(expr, ast.Name):
+        return _is_password_key_name(expr.id), _split_identifier_parts(expr.id)
+    if isinstance(expr, ast.Attribute):
+        if expr.attr == "data" and isinstance(expr.value, ast.Attribute):
+            return _password_expr_info(expr.value, doc_ids)
+        return _is_password_key_name(expr.attr), _split_identifier_parts(expr.attr)
+    if isinstance(expr, ast.Subscript):
+        key = _const_str(expr.slice, doc_ids)
+        if key is not None:
+            return _is_password_key_name(key), _split_identifier_parts(key)
+    if isinstance(expr, ast.Call):
+        if isinstance(expr.func, ast.Attribute):
+            if expr.func.attr == "get" and expr.args:
+                key = _const_str(expr.args[0], doc_ids)
+                if key is not None:
+                    return _is_password_key_name(key), _split_identifier_parts(key)
+            if expr.func.attr in ("strip", "lstrip", "rstrip", "encode", "decode"):
+                return _password_expr_info(expr.func.value, doc_ids)
+        elif isinstance(expr.func, ast.Name) and expr.func.id in ("str", "bytes") and expr.args:
+            return _password_expr_info(expr.args[0], doc_ids)
+    return False, []
+
+
+def _is_form_confirmation_pair(left_parts: list[str], right_parts: list[str]) -> bool:
+    """True para confirmação/troca de formulário (confirm_password ou new vs old/current)."""
+    if any(p in _PASSWORD_CONFIRM_PARTS for p in left_parts + right_parts):
+        return True
+    new_words = {"new", "nova", "novo"}
+    old_words = {"old", "antiga", "antigo", "current", "atual"}
+    l_new = any(p in new_words for p in left_parts)
+    r_new = any(p in new_words for p in right_parts)
+    l_old = any(p in old_words for p in left_parts)
+    r_old = any(p in old_words for p in right_parts)
+    return (l_new and r_old) or (r_new and l_old)
+
+
+def _is_http_request_container(node: ast.AST) -> bool:
+    dotted = _dotted_name(node)
+    if dotted in (
+        "request.form",
+        "request.json",
+        "request.values",
+        "request.args",
+        "request.data",
+        "req.body",
+        "req.query",
+        "req.params",
+    ):
+        return True
+    return (
+        isinstance(node, ast.Call)
+        and _dotted_name(node.func) == "request.get_json"
+    )
+
+
+def _is_raw_http_password_input(expr: Optional[ast.AST]) -> bool:
+    """True quando `expr` lê campo direto da requisição HTTP sem passar por função de hash."""
+    cur = expr
+    while isinstance(cur, ast.Call):
+        if isinstance(cur.func, ast.Attribute) and cur.func.attr in (
+            "strip",
+            "lstrip",
+            "rstrip",
+            "encode",
+            "decode",
+        ):
+            cur = cur.func.value
+            continue
+        if isinstance(cur.func, ast.Name) and cur.func.id == "str" and cur.args:
+            cur = cur.args[0]
+            continue
+        break
+
+    if isinstance(cur, ast.Subscript):
+        return _is_http_request_container(cur.value)
+    if isinstance(cur, ast.Attribute):
+        return _is_http_request_container(cur.value)
+    if (
+        isinstance(cur, ast.Call)
+        and isinstance(cur.func, ast.Attribute)
+        and cur.func.attr == "get"
+    ):
+        return _is_http_request_container(cur.func.value)
+    return False
+
+
+_DTO_CLASS_SUFFIXES = (
+    "Form",
+    "Schema",
+    "Request",
+    "Input",
+    "Payload",
+    "DTO",
+    "Dto",
+    "Serializer",
+    "Credentials",
+    "Login",
+    "Auth",
+    "Validator",
+    "Filter",
+    "Query",
+    "Params",
+    "Error",
+    "Exception",
+)
+
+_DB_WRITE_METHODS = {
+    "create",
+    "insert",
+    "insert_one",
+    "insert_many",
+    "update",
+    "update_one",
+    "save",
+    "add",
+    "upsert",
+}
+
+
+def _is_persistence_or_entity_call(call_node: ast.Call) -> bool:
+    """True para construtor de entidade ORM ou método explícito de escrita em banco."""
+    func = call_node.func
+    if isinstance(func, ast.Attribute) and func.attr in _DB_WRITE_METHODS:
+        return True
+    callee = ""
+    if isinstance(func, ast.Name):
+        callee = func.id
+    elif isinstance(func, ast.Attribute):
+        callee = func.attr
+    if not callee or not callee[0].isupper() or callee == "Field":
+        return False
+    return not callee.endswith(_DTO_CLASS_SUFFIXES)
+
+
+def _is_insecure_password_compare(node: ast.Compare, doc_ids: set[int]) -> bool:
+    """Detecta comparação direta (`==` / `!=`) com senha em texto puro ou sem hash."""
+    operands = [node.left] + list(node.comparators)
+    for idx, op in enumerate(node.ops):
+        if not isinstance(op, (ast.Eq, ast.NotEq)):
+            continue
+        lhs, rhs = operands[idx], operands[idx + 1]
+        l_pwd, l_parts = _password_expr_info(lhs, doc_ids)
+        r_pwd, r_parts = _password_expr_info(rhs, doc_ids)
+
+        if l_pwd and r_pwd:
+            if not _is_form_confirmation_pair(l_parts, r_parts):
+                return True
+            continue
+
+        if l_pwd:
+            lit = _const_str(rhs, doc_ids)
+            if lit is not None and _is_plaintext_password_value(lit, min_len=1):
+                return True
+        elif r_pwd:
+            lit = _const_str(lhs, doc_ids)
+            if lit is not None and _is_plaintext_password_value(lit, min_len=1):
+                return True
+
+    return False
+
+
+def _check_plaintext_password(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-002: Senha hardcoded em texto puro ou comparação direta insegura em Python."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+    imports = _import_map(tree)
+
+    def add_hit(lineno: int, col_offset: int) -> None:
+        if lineno and lineno not in seen_lines:
+            seen_lines.add(lineno)
+            hits.append((lineno, col_offset + 1, None))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            if _is_insecure_password_compare(node, doc_ids):
+                add_hit(node.lineno, node.col_offset)
+
+        elif isinstance(node, ast.Assign):
+            for raw_target in node.targets:
+                for sub_target, sub_val in _iter_assign_pairs(raw_target, node.value):
+                    key_names = _extract_assign_key_names(sub_target)
+                    if any(_is_password_key_name(k) for k in key_names):
+                        if (
+                            isinstance(sub_target, ast.Attribute)
+                            and _dotted_name(sub_target.value).split(".")[0]
+                            not in ("req", "request", "form", "dto", "payload", "body")
+                            and _is_raw_http_password_input(sub_val)
+                        ):
+                            add_hit(node.lineno, node.col_offset)
+                            continue
+                        cands = _extract_secret_candidates(sub_val, doc_ids, imports)
+                        for cand_str, cand_node in cands:
+                            if _is_plaintext_password_value(cand_str):
+                                add_hit(
+                                    getattr(cand_node, "lineno", node.lineno),
+                                    getattr(cand_node, "col_offset", node.col_offset),
+                                )
+                                break
+
+        elif isinstance(node, ast.AnnAssign):
+            key_names = _extract_assign_key_names(node.target)
+            if any(_is_password_key_name(k) for k in key_names):
+                cands = _extract_secret_candidates(node.value, doc_ids, imports)
+                for cand_str, cand_node in cands:
+                    if _is_plaintext_password_value(cand_str):
+                        add_hit(
+                            getattr(cand_node, "lineno", node.lineno),
+                            getattr(cand_node, "col_offset", node.col_offset),
+                        )
+                        break
+
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            pos_args = list(node.args.posonlyargs) + list(node.args.args)
+            n_def = len(node.args.defaults)
+            paired_defaults: list[tuple[ast.arg, Optional[ast.AST]]] = []
+            if n_def:
+                paired_defaults.extend(zip(pos_args[-n_def:], node.args.defaults))
+            paired_defaults.extend(zip(node.args.kwonlyargs, node.args.kw_defaults))
+            for arg_node, def_node in paired_defaults:
+                if def_node is not None and _is_password_key_name(arg_node.arg):
+                    cands = _extract_secret_candidates(def_node, doc_ids, imports)
+                    for cand_str, cand_node in cands:
+                        if _is_plaintext_password_value(cand_str):
+                            add_hit(
+                                getattr(cand_node, "lineno", arg_node.lineno),
+                                getattr(cand_node, "col_offset", arg_node.col_offset),
+                            )
+                            break
+
+        elif isinstance(node, ast.Dict):
+            for key_node, val_node in zip(node.keys, node.values):
+                key_str = _const_str(key_node, doc_ids)
+                if key_str is not None and _is_password_key_name(key_str):
+                    cands = _extract_secret_candidates(val_node, doc_ids, imports)
+                    for cand_str, cand_node in cands:
+                        if _is_plaintext_password_value(cand_str):
+                            kn_line = getattr(key_node, "lineno", node.lineno)
+                            add_hit(
+                                kn_line,
+                                getattr(key_node, "col_offset", node.col_offset),
+                            )
+                            break
+
+        elif isinstance(node, ast.Call):
+            is_persist = _is_persistence_or_entity_call(node)
+            for kw in node.keywords:
+                if kw.arg and _is_password_key_name(kw.arg):
+                    if is_persist and _is_raw_http_password_input(kw.value):
+                        kw_line = getattr(kw, "lineno", node.lineno)
+                        add_hit(kw_line, getattr(kw, "col_offset", node.col_offset))
+                        continue
+                    cands = _extract_secret_candidates(kw.value, doc_ids, imports)
+                    for cand_str, cand_node in cands:
+                        if _is_plaintext_password_value(cand_str):
+                            kw_line = getattr(kw, "lineno", node.lineno)
+                            add_hit(
+                                kw_line,
+                                getattr(kw, "col_offset", node.col_offset),
+                            )
+                            break
+                elif (
+                    kw.arg == "auth"
+                    and isinstance(kw.value, (ast.Tuple, ast.List))
+                    and len(kw.value.elts) >= 2
+                ):
+                    cands = _extract_secret_candidates(kw.value.elts[1], doc_ids, imports)
+                    for cand_str, cand_node in cands:
+                        if _is_plaintext_password_value(cand_str):
+                            add_hit(
+                                getattr(cand_node, "lineno", node.lineno),
+                                getattr(cand_node, "col_offset", node.col_offset),
+                            )
+                            break
+
+            if is_persist:
+                for arg in node.args:
+                    if isinstance(arg, ast.Dict):
+                        for k_node, v_node in zip(arg.keys, arg.values):
+                            k_str = _const_str(k_node, doc_ids)
+                            if (
+                                k_str is not None
+                                and _is_password_key_name(k_str)
+                                and _is_raw_http_password_input(v_node)
+                            ):
+                                kn_line = getattr(k_node, "lineno", node.lineno)
+                                add_hit(kn_line, getattr(k_node, "col_offset", node.col_offset))
+
+            callee = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
+            )
+            if callee in ("HTTPBasicAuth", "HTTPDigestAuth", "BasicAuth") and len(node.args) >= 2:
+                cands = _extract_secret_candidates(node.args[1], doc_ids, imports)
+                for cand_str, cand_node in cands:
+                    if _is_plaintext_password_value(cand_str):
+                        add_hit(
+                            getattr(cand_node, "lineno", node.lineno),
+                            getattr(cand_node, "col_offset", node.col_offset),
+                        )
+                        break
+
+            if _is_env_lookup_call(node, imports) and node.args:
+                env_key = _const_str(node.args[0], doc_ids)
+                if env_key is not None and _is_password_key_name(env_key):
+                    cands = _extract_secret_candidates(node, doc_ids, imports)
+                    for cand_str, cand_node in cands:
+                        if _is_plaintext_password_value(cand_str):
+                            add_hit(
+                                getattr(cand_node, "lineno", node.lineno),
+                                getattr(cand_node, "col_offset", node.col_offset),
+                            )
+                            break
+
+    return hits
+
+
+_WEAK_HASH_ALGS = {"md2", "md4", "md5", "sha", "sha1"}
+
+_PYCRYPTO_WEAK_NEW = {
+    f"{pkg}.Hash.{alg}.new"
+    for pkg in ("Crypto", "Cryptodome")
+    for alg in ("MD2", "MD4", "MD5", "SHA", "SHA1")
+}
+
+_CRYPTOGRAPHY_WEAK_HASHES = {
+    "cryptography.hazmat.primitives.hashes.MD5",
+    "cryptography.hazmat.primitives.hashes.SHA1",
+    "hashes.MD5",
+    "hashes.SHA1",
+}
+
+_PASSLIB_WEAK_SCHEMES = {
+    "md5_crypt",
+    "sha1_crypt",
+    "hex_md5",
+    "hex_sha1",
+    "ldap_md5",
+    "ldap_sha1",
+    "unsalted_md5",
+    "apr_md5_crypt",
+    "nthash",
+    "lmhash",
+    "bsd_nthash",
+}
+
+_DJANGO_WEAK_HASHERS = {
+    "MD5PasswordHasher",
+    "SHA1PasswordHasher",
+    "UnsaltedMD5PasswordHasher",
+    "UnsaltedSHA1PasswordHasher",
+    "CryptPasswordHasher",
+}
+
+
+def _is_weak_hash_alg_str(raw: Optional[str]) -> bool:
+    if not raw:
+        return False
+    norm = re.sub(r"[^a-z0-9]", "", raw.strip().lower())
+    return norm in _WEAK_HASH_ALGS
+
+
+def _has_usedforsecurity_false(call_node: ast.Call) -> bool:
+    return any(
+        kw.arg == "usedforsecurity"
+        and isinstance(kw.value, ast.Constant)
+        and kw.value.value is False
+        for kw in call_node.keywords
+    )
+
+
+def _kw_or_pos_str(
+    call_node: ast.Call,
+    pos_idx: int,
+    kw_names: tuple[str, ...],
+    doc_ids: set[int],
+) -> Optional[str]:
+    if len(call_node.args) > pos_idx:
+        return _const_str(call_node.args[pos_idx], doc_ids)
+    for kw in call_node.keywords:
+        if kw.arg in kw_names:
+            return _const_str(kw.value, doc_ids)
+    return None
+
+
+def _check_weak_hash(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-003: Uso de algoritmos criptográficos de hash fracos (MD5 / SHA-1 / MD4)."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+    imports = _import_map(tree)
+    handled_func_ids: set[int] = set()
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        resolved = _resolved_name(node.func, imports)
+        if not resolved:
+            continue
+
+        if resolved in ("hashlib.md5", "hashlib.sha1"):
+            handled_func_ids.add(id(node.func))
+            if not _has_usedforsecurity_false(node):
+                add_hit(node)
+            continue
+
+        if resolved == "hashlib.new":
+            if not _has_usedforsecurity_false(node):
+                alg = _kw_or_pos_str(node, 0, ("name",), doc_ids)
+                if _is_weak_hash_alg_str(alg):
+                    add_hit(node)
+            continue
+
+        if resolved == "hashlib.pbkdf2_hmac":
+            alg = _kw_or_pos_str(node, 0, ("hash_name",), doc_ids)
+            if _is_weak_hash_alg_str(alg):
+                add_hit(node)
+            continue
+
+        if resolved in ("hmac.new", "hmac.HMAC", "hmac.digest"):
+            alg = _kw_or_pos_str(node, 2, ("digestmod", "digest"), doc_ids)
+            if _is_weak_hash_alg_str(alg):
+                add_hit(node)
+            continue
+
+        if resolved in _PYCRYPTO_WEAK_NEW or resolved in _CRYPTOGRAPHY_WEAK_HASHES:
+            add_hit(node)
+            continue
+
+        prefix, _, method = resolved.rpartition(".")
+        if method in ("hash", "encrypt", "genhash"):
+            scheme = prefix.rpartition(".")[2] if "." in prefix else prefix
+            if scheme in _PASSLIB_WEAK_SCHEMES and (
+                prefix.startswith("passlib.hash.") or prefix in _PASSLIB_WEAK_SCHEMES
+            ):
+                add_hit(node)
+                continue
+
+        if resolved in ("werkzeug.security.generate_password_hash", "generate_password_hash"):
+            method_arg = _kw_or_pos_str(node, 1, ("method",), doc_ids)
+            if method_arg:
+                low_m = method_arg.lower()
+                if any(w in low_m for w in ("md5", "sha1", "sha-1", "md4")):
+                    add_hit(node)
+            continue
+
+        cls_name = resolved.rpartition(".")[2] or resolved
+        if cls_name in _DJANGO_WEAK_HASHERS:
+            add_hit(node)
+
+    # Referências não invocadas diretamente (ex.: fn = hashlib.md5 ou digestmod=hashlib.md5)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Attribute, ast.Name)) and id(node) not in handled_func_ids:
+            if _resolved_name(node, imports) in ("hashlib.md5", "hashlib.sha1"):
+                add_hit(node)
+
+    return hits
+
+_INSECURE_RANDOM_FUNCS = {
+    "random",
+    "randint",
+    "randrange",
+    "choice",
+    "choices",
+    "sample",
+    "getrandbits",
+    "randbytes",
+    "shuffle",
+    "uniform",
+}
+
+_NUMPY_RANDOM_FUNCS = _INSECURE_RANDOM_FUNCS | {
+    "bytes",
+    "rand",
+    "randn",
+    "integers",
+    "random_sample",
+    "permutation",
+}
+
+_INSECURE_RNG_CTORS = {
+    "random.Random",
+    "numpy.random.RandomState",
+    "numpy.random.default_rng",
+}
+
+_RANDOM_SENSITIVE_SINGLE = {
+    "tokens",
+    "secrets",
+    "otps",
+    "pins",
+    "nonces",
+    "salts",
+    "passwords",
+    "senhas",
+    "passcodes",
+    "token",
+    "secret",
+    "otp",
+    "pin",
+    "nonce",
+    "salt",
+    "csrf",
+    "xsrf",
+    "password",
+    "passwd",
+    "pwd",
+    "senha",
+    "passcode",
+    "passphrase",
+    "mfa",
+    "totp",
+}
+
+_RANDOM_SENSITIVE_PAIRS = {
+    "apikeys",
+    "sessionids",
+    "resetcodes",
+    "resettokens",
+    "verificationcodes",
+    "authcodes",
+    "authtokens",
+    "recoverycodes",
+    "backupcode",
+    "backupcodes",
+    "apikey",
+    "apitoken",
+    "secretkey",
+    "privatekey",
+    "signingkey",
+    "encryptionkey",
+    "masterkey",
+    "sessionid",
+    "sessionkey",
+    "sessiontoken",
+    "resetcode",
+    "resettoken",
+    "verificationcode",
+    "verifycode",
+    "authcode",
+    "authtoken",
+    "accesscode",
+    "accesstoken",
+    "refreshtoken",
+    "recoverycode",
+    "invitecode",
+    "activationcode",
+    "securitycode",
+    "confirmcode",
+    "confirmationcode",
+    "otpcode",
+    "pincode",
+    "csrftoken",
+    "xsrftoken",
+    "temppassword",
+    "tempsenha",
+}
+
+_RANDOM_NON_SENSITIVE_SUFFIXES = _SECRET_METADATA_SUFFIXES | {
+    "index",
+    "idx",
+    "delay",
+    "jitter",
+    "backoff",
+    "interval",
+    "duration",
+    "retry",
+    "retries",
+    "min",
+    "max",
+    "limit",
+    "rate",
+    "ratio",
+    "score",
+    "speed",
+    "angle",
+    "color",
+    "width",
+    "height",
+    "offset",
+    "pos",
+    "position",
+}
+
+
+def _is_random_sensitive_name(name: str) -> bool:
+    """True se o identificador/chave designa token, segredo, OTP, nonce, salt ou senha."""
+    parts = _split_identifier_parts(name)
+    if not parts:
+        return False
+    if len(parts) >= 2 and parts[-2] + parts[-1] in _RANDOM_SENSITIVE_PAIRS:
+        return True
+    if parts[-1] in _RANDOM_NON_SENSITIVE_SUFFIXES:
+        return False
+    if any(p in _RANDOM_SENSITIVE_SINGLE for p in parts):
+        return True
+    if any(p in _RANDOM_SENSITIVE_PAIRS for p in parts):
+        return True
+    return any(
+        parts[i] + parts[i + 1] in _RANDOM_SENSITIVE_PAIRS for i in range(len(parts) - 1)
+    )
+
+
+def _is_insecure_random_call(
+    call_node: ast.Call,
+    imports: dict[str, str],
+    insecure_rng_vars: set[str],
+) -> bool:
+    """True para chamadas a random.*, numpy.random.*, uuid.uuid1 ou random.Random()."""
+    resolved = _resolved_name(call_node.func, imports)
+    if resolved:
+        if resolved == "uuid.uuid1":
+            return True
+        prefix, _, method = resolved.rpartition(".")
+        if prefix == "random" and method in _INSECURE_RANDOM_FUNCS:
+            return True
+        if prefix == "numpy.random" and method in _NUMPY_RANDOM_FUNCS:
+            return True
+
+    if isinstance(call_node.func, ast.Attribute):
+        method = call_node.func.attr
+        owner = call_node.func.value
+        if isinstance(owner, ast.Name) and owner.id in insecure_rng_vars:
+            if method in _INSECURE_RANDOM_FUNCS or method in _NUMPY_RANDOM_FUNCS:
+                return True
+        if isinstance(owner, ast.Call):
+            ctor = _resolved_name(owner.func, imports)
+            if ctor in _INSECURE_RNG_CTORS:
+                if method in _INSECURE_RANDOM_FUNCS or method in _NUMPY_RANDOM_FUNCS:
+                    return True
+    return False
+
+
+def _find_insecure_random_call(
+    node: Optional[ast.AST],
+    imports: dict[str, str],
+    insecure_rng_vars: set[str],
+) -> Optional[ast.Call]:
+    if node is None:
+        return None
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call) and _is_insecure_random_call(sub, imports, insecure_rng_vars):
+            return sub
+    return None
+
+
+def _find_tainted_random_var(
+    node: Optional[ast.AST],
+    tainted_vars: dict[str, ast.Call],
+) -> Optional[ast.Call]:
+    if node is None or not tainted_vars:
+        return None
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and sub.id in tainted_vars:
+            return tainted_vars[sub.id]
+    return None
+
+
+def _iter_scope_nodes(stmt: ast.AST):
+    """Percorre um statement sem entrar em FunctionDef/AsyncFunctionDef/ClassDef aninhados."""
+    yield stmt
+    for child in ast.iter_child_nodes(stmt):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        yield from _iter_scope_nodes(child)
+
+
+def _iter_child_blocks(stmt: ast.stmt) -> list[list[ast.stmt]]:
+    """Retorna sub-blocos de controle de fluxo (if/for/while/with/try/match) de um statement."""
+    blocks: list[list[ast.stmt]] = []
+    for attr in ("body", "orelse", "finalbody"):
+        sub = getattr(stmt, attr, None)
+        if isinstance(sub, list) and sub and all(isinstance(x, ast.stmt) for x in sub):
+            blocks.append(sub)
+    for handler in getattr(stmt, "handlers", []) or []:
+        if getattr(handler, "body", None):
+            blocks.append(handler.body)
+    for case in getattr(stmt, "cases", []) or []:
+        if getattr(case, "body", None):
+            blocks.append(case.body)
+    return blocks
+
+
+def _check_insecure_random(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-011: Gerador pseudoaleatório inseguro (random / numpy.random / uuid1) em segredo."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+    imports = _import_map(tree)
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    def scan_stmts(
+        stmts: list[ast.stmt],
+        rng_vars: set[str],
+        tainted_vars: dict[str, ast.Call],
+        in_sensitive_func: bool,
+    ) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                scan_stmts(
+                    stmt.body,
+                    set(rng_vars),
+                    {},
+                    _is_random_sensitive_name(stmt.name),
+                )
+                continue
+            if isinstance(stmt, ast.ClassDef):
+                scan_stmts(stmt.body, set(rng_vars), {}, False)
+                continue
+
+            child_blocks = _iter_child_blocks(stmt)
+            if child_blocks:
+                # Inspeciona cabeçalho do bloco (if/with/for) sem reprocessar body
+                header_nodes: list[ast.AST] = []
+                for field_name, field_val in ast.iter_fields(stmt):
+                    if field_name in ("body", "orelse", "finalbody", "handlers", "cases"):
+                        continue
+                    if isinstance(field_val, ast.AST):
+                        header_nodes.extend(_iter_scope_nodes(field_val))
+                    elif isinstance(field_val, list):
+                        for item in field_val:
+                            if isinstance(item, ast.AST):
+                                header_nodes.extend(_iter_scope_nodes(item))
+                for sub in header_nodes:
+                    if isinstance(sub, ast.Call):
+                        for kw in sub.keywords:
+                            if kw.arg and _is_random_sensitive_name(kw.arg):
+                                if (
+                                    _find_insecure_random_call(kw.value, imports, rng_vars)
+                                    is not None
+                                    or _find_tainted_random_var(kw.value, tainted_vars) is not None
+                                ):
+                                    add_hit(kw)
+                        if in_sensitive_func and _is_insecure_random_call(sub, imports, rng_vars):
+                            add_hit(sub)
+                for block in child_blocks:
+                    scan_stmts(block, rng_vars, tainted_vars, in_sensitive_func)
+                continue
+
+            for sub in _iter_scope_nodes(stmt):
+                if isinstance(sub, ast.Assign):
+                    for raw_target in sub.targets:
+                        for sub_target, sub_val in _iter_assign_pairs(raw_target, sub.value):
+                            if isinstance(sub_val, ast.Call):
+                                ctor = _resolved_name(sub_val.func, imports)
+                                if ctor in _INSECURE_RNG_CTORS:
+                                    if isinstance(sub_target, ast.Name):
+                                        rng_vars.add(sub_target.id)
+                                        tainted_vars.pop(sub_target.id, None)
+                                    continue
+
+                            if isinstance(sub_target, ast.Name):
+                                rng_vars.discard(sub_target.id)
+
+                            rand_call = _find_insecure_random_call(sub_val, imports, rng_vars)
+                            tainted_call = (
+                                rand_call
+                                if rand_call is not None
+                                else _find_tainted_random_var(sub_val, tainted_vars)
+                            )
+                            key_names = _extract_assign_key_names(sub_target)
+                            if tainted_call is not None:
+                                if any(_is_random_sensitive_name(k) for k in key_names):
+                                    add_hit(sub)
+                                elif isinstance(sub_target, ast.Name):
+                                    tainted_vars[sub_target.id] = tainted_call
+                            elif isinstance(sub_target, ast.Name):
+                                tainted_vars.pop(sub_target.id, None)
+                    continue
+
+                elif isinstance(sub, ast.AnnAssign):
+                    if isinstance(sub.value, ast.Call):
+                        ctor = _resolved_name(sub.value.func, imports)
+                        if ctor in _INSECURE_RNG_CTORS:
+                            if isinstance(sub.target, ast.Name):
+                                rng_vars.add(sub.target.id)
+                                tainted_vars.pop(sub.target.id, None)
+                            continue
+                    if isinstance(sub.target, ast.Name) and sub.value is not None:
+                        rng_vars.discard(sub.target.id)
+
+                    rand_call = _find_insecure_random_call(sub.value, imports, rng_vars)
+                    tainted_call = (
+                        rand_call
+                        if rand_call is not None
+                        else _find_tainted_random_var(sub.value, tainted_vars)
+                    )
+                    key_names = _extract_assign_key_names(sub.target)
+                    if tainted_call is not None:
+                        if any(_is_random_sensitive_name(k) for k in key_names):
+                            add_hit(sub)
+                        elif isinstance(sub.target, ast.Name):
+                            tainted_vars[sub.target.id] = tainted_call
+                    elif isinstance(sub.target, ast.Name) and sub.value is not None:
+                        tainted_vars.pop(sub.target.id, None)
+                    continue
+
+                elif isinstance(sub, ast.Dict):
+                    for key_node, val_node in zip(sub.keys, sub.values):
+                        key_str = _const_str(key_node, doc_ids)
+                        if key_str is not None and _is_random_sensitive_name(key_str):
+                            if (
+                                _find_insecure_random_call(val_node, imports, rng_vars) is not None
+                                or _find_tainted_random_var(val_node, tainted_vars) is not None
+                            ):
+                                add_hit(key_node if key_node is not None else sub)
+
+                elif isinstance(sub, ast.Call):
+                    for kw in sub.keywords:
+                        if kw.arg and _is_random_sensitive_name(kw.arg):
+                            if (
+                                _find_insecure_random_call(kw.value, imports, rng_vars) is not None
+                                or _find_tainted_random_var(kw.value, tainted_vars) is not None
+                            ):
+                                add_hit(kw)
+                    if (
+                        in_sensitive_func
+                        and not isinstance(stmt, (ast.Assign, ast.AnnAssign))
+                        and _is_insecure_random_call(sub, imports, rng_vars)
+                    ):
+                        add_hit(sub)
+
+                elif isinstance(sub, ast.Return) and in_sensitive_func:
+                    ret_call = _find_insecure_random_call(
+                        sub.value, imports, rng_vars
+                    ) or _find_tainted_random_var(sub.value, tainted_vars)
+                    if ret_call is not None:
+                        add_hit(ret_call)
+
+    if isinstance(tree, ast.Module):
+        scan_stmts(tree.body, set(), {}, False)
+    return hits
+
+_JWT_DECODE_FUNCS = {
+    "jwt.decode",
+    "jwt.decode_complete",
+    "jwt.api_jwt.decode",
+    "jwt.api_jwt.decode_complete",
+    "jose.jwt.decode",
+}
+
+_JWT_ENCODE_FUNCS = {
+    "jwt.encode",
+    "jwt.api_jwt.encode",
+    "jose.jwt.encode",
+}
+
+_JWT_UNVERIFIED_FUNCS = {
+    "jwt.get_unverified_claims",
+    "jose.jwt.get_unverified_claims",
+}
+
+_JWT_INSTANCE_CTORS = {
+    "PyJWT",
+    "jwt.PyJWT",
+    "jwt.api_jwt.PyJWT",
+}
+
+
+def _is_falsy_verify_const(node: ast.AST) -> bool:
+    """True para literais falsy explícitos (False, 0, None) em flags de verificação JWT."""
+    return isinstance(node, ast.Constant) and (
+        node.value is False or node.value is None or (type(node.value) is int and node.value == 0)
+    )
+
+
+def _options_disables_signature(
+    node: ast.AST,
+    doc_ids: set[int],
+    local_exprs: dict[str, ast.AST],
+) -> bool:
+    """True se options contém verify_signature falsy (dict literal, dict() ou variável local)."""
+    target = local_exprs.get(node.id, node) if isinstance(node, ast.Name) else node
+    if isinstance(target, ast.Dict):
+        for key_node, val_node in zip(target.keys, target.values):
+            key_str = _const_str(key_node, doc_ids)
+            if key_str == "verify_signature" and _is_falsy_verify_const(val_node):
+                return True
+    elif isinstance(target, ast.Call) and _dotted_name(target.func) == "dict":
+        for kw in target.keywords:
+            if kw.arg == "verify_signature" and _is_falsy_verify_const(kw.value):
+                return True
+    return False
+
+
+def _algs_contains_none(
+    node: ast.AST,
+    doc_ids: set[int],
+    local_exprs: dict[str, ast.AST],
+) -> bool:
+    """True se algorithm/algorithms inclui 'none' (case-insensitive) em literal ou coleção."""
+    target = local_exprs.get(node.id, node) if isinstance(node, ast.Name) else node
+    raw_str = _const_str(target, doc_ids)
+    if raw_str is not None:
+        return raw_str.strip().lower() == "none"
+    if isinstance(target, (ast.List, ast.Tuple, ast.Set)):
+        for elt in target.elts:
+            elt_str = _const_str(elt, doc_ids)
+            if elt_str is not None and elt_str.strip().lower() == "none":
+                return True
+    return False
+
+
+def _classify_jwt_call(
+    call_node: ast.Call,
+    imports: dict[str, str],
+    jwt_instances: set[str],
+) -> Optional[str]:
+    """Classifica chamada JWT como 'decode', 'encode', 'unverified' ou None."""
+    resolved = _resolved_name(call_node.func, imports)
+    if resolved in _JWT_DECODE_FUNCS:
+        return "decode"
+    if resolved in _JWT_ENCODE_FUNCS:
+        return "encode"
+    if resolved in _JWT_UNVERIFIED_FUNCS:
+        return "unverified"
+
+    if isinstance(call_node.func, ast.Attribute):
+        method = call_node.func.attr
+        owner = call_node.func.value
+        is_jwt_inst = False
+        if isinstance(owner, ast.Name) and owner.id in jwt_instances:
+            is_jwt_inst = True
+        elif isinstance(owner, ast.Call):
+            if _resolved_name(owner.func, imports) in _JWT_INSTANCE_CTORS:
+                is_jwt_inst = True
+        if is_jwt_inst:
+            if method in ("decode", "decode_complete"):
+                return "decode"
+            if method == "encode":
+                return "encode"
+    return None
+
+
+def _check_insecure_jwt(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-017: JWT sem verificação de assinatura ou com algoritmo 'none' em Python."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+    imports = _import_map(tree)
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    def scan_stmts(
+        stmts: list[ast.stmt],
+        local_exprs: dict[str, ast.AST],
+        jwt_instances: set[str],
+    ) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                scan_stmts(stmt.body, dict(local_exprs), set(jwt_instances))
+                continue
+
+            child_blocks = _iter_child_blocks(stmt)
+            if child_blocks:
+                header_nodes: list[ast.AST] = []
+                for field_name, field_val in ast.iter_fields(stmt):
+                    if field_name in ("body", "orelse", "finalbody", "handlers", "cases"):
+                        continue
+                    if isinstance(field_val, ast.AST):
+                        header_nodes.extend(_iter_scope_nodes(field_val))
+                    elif isinstance(field_val, list):
+                        for item in field_val:
+                            if isinstance(item, ast.AST):
+                                header_nodes.extend(_iter_scope_nodes(item))
+                for sub in header_nodes:
+                    if isinstance(sub, ast.Call):
+                        _inspect_jwt_call(sub, local_exprs, jwt_instances)
+                for block in child_blocks:
+                    scan_stmts(block, local_exprs, jwt_instances)
+                continue
+
+            for sub in _iter_scope_nodes(stmt):
+                if isinstance(sub, ast.Assign):
+                    for raw_target in sub.targets:
+                        for sub_target, sub_val in _iter_assign_pairs(raw_target, sub.value):
+                            if isinstance(sub_target, ast.Name) and sub_val is not None:
+                                local_exprs[sub_target.id] = sub_val
+                                if (
+                                    isinstance(sub_val, ast.Call)
+                                    and _resolved_name(sub_val.func, imports)
+                                    in _JWT_INSTANCE_CTORS
+                                ):
+                                    jwt_instances.add(sub_target.id)
+                                else:
+                                    jwt_instances.discard(sub_target.id)
+
+                elif isinstance(sub, ast.AnnAssign):
+                    if isinstance(sub.target, ast.Name) and sub.value is not None:
+                        local_exprs[sub.target.id] = sub.value
+                        if (
+                            isinstance(sub.value, ast.Call)
+                            and _resolved_name(sub.value.func, imports) in _JWT_INSTANCE_CTORS
+                        ):
+                            jwt_instances.add(sub.target.id)
+                        else:
+                            jwt_instances.discard(sub.target.id)
+
+                elif isinstance(sub, ast.Call):
+                    _inspect_jwt_call(sub, local_exprs, jwt_instances)
+
+    def _inspect_jwt_call(
+        sub: ast.Call,
+        local_exprs: dict[str, ast.AST],
+        jwt_instances: set[str],
+    ) -> None:
+        kind = _classify_jwt_call(sub, imports, jwt_instances)
+        if kind is None:
+            return
+
+        if kind == "unverified":
+            add_hit(sub)
+            return
+
+        if kind == "encode":
+            alg_unsafe = any(
+                kw.arg == "algorithm" and _algs_contains_none(kw.value, doc_ids, local_exprs)
+                for kw in sub.keywords
+            )
+            if not alg_unsafe and len(sub.args) >= 3:
+                alg_unsafe = _algs_contains_none(sub.args[2], doc_ids, local_exprs)
+            if alg_unsafe:
+                add_hit(sub)
+            return
+
+        # kind == "decode"
+        unsafe = False
+        has_starargs = any(isinstance(a, ast.Starred) for a in sub.args)
+        has_kwargs_unpack = any(kw.arg is None for kw in sub.keywords)
+        kw_names = {kw.arg for kw in sub.keywords if kw.arg is not None}
+        has_key = len(sub.args) >= 2 or "key" in kw_names or has_starargs or has_kwargs_unpack
+        has_algs = (
+            len(sub.args) >= 3
+            or bool(kw_names & {"algorithms", "algorithm"})
+            or has_starargs
+            or has_kwargs_unpack
+        )
+        if not has_key and not has_algs:
+            unsafe = True
+        for kw in sub.keywords:
+            if kw.arg == "verify" and _is_falsy_verify_const(kw.value):
+                unsafe = True
+            elif kw.arg == "options" and _options_disables_signature(
+                kw.value, doc_ids, local_exprs
+            ):
+                unsafe = True
+            elif kw.arg in ("algorithms", "algorithm") and _algs_contains_none(
+                kw.value, doc_ids, local_exprs
+            ):
+                unsafe = True
+        if not unsafe and len(sub.args) >= 3:
+            if _algs_contains_none(sub.args[2], doc_ids, local_exprs):
+                unsafe = True
+        if unsafe:
+            add_hit(sub)
+
+    if isinstance(tree, ast.Module):
+        scan_stmts(tree.body, {}, set())
+    return hits
+
+AST_CHECK_REGISTRY: dict[
+    str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]
+] = { 
+    "insecure_random": _check_insecure_random,
+    "insecure_jwt": _check_insecure_jwt,
+    "hardcoded_secret": _check_hardcoded_secret,
+    "plaintext_password": _check_plaintext_password,
+    "weak_hash": _check_weak_hash,
     "unprotected_route": _check_unprotected_routes,
     "idor_route": _check_idor_routes,
     "unvalidated_input": _check_unvalidated_input,
@@ -1077,7 +2779,15 @@ def apply_ast_rules(
                 message=f"Erro de sintaxe Python na linha {exc.lineno}: {exc.msg}",
             )
         )
-        return findings, ignored, errors
+        if not exc.lineno or exc.lineno <= 1:
+            return findings, ignored, errors
+        prefix_src = "\n".join(content.splitlines()[: exc.lineno - 1])
+        if not prefix_src.strip():
+            return findings, ignored, errors
+        try:
+            tree = ast.parse(prefix_src, filename=file_path)
+        except Exception:
+            return findings, ignored, errors
     except (ValueError, RecursionError, MemoryError) as exc:
         # Entrada patológica (bytes nulos, aninhamento extremo): registra e segue, sem derrubar a análise.
         errors.append(

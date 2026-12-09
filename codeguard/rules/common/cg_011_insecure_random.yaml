@@ -5,12 +5,21 @@ severity: medium
 category: A02:2021 - Cryptographic Failures
 cwe: CWE-338
 phase: MVP
-engine: regex
+engine: hybrid
+ast_check: insecure_random
 patterns:
-  - '(?i)\b\w*(?:token|secret|otp|pin|nonce|salt|session[_-]?id|api[_-]?key|reset[_-]?code)\w*\s*[:=]\s*.*\b(?:random\.(?:random|randint|choice|choices|randrange)|Math\.random\s*\()'
-  - '\bMath\.random\s*\(\s*\)\.toString\s*\(\s*36\s*\)'
-description: Geradores estatísticos como o módulo random do Python e Math.random() do JavaScript são previsíveis e não possuem entropia criptográfica, permitindo adivinhar tokens de sessão ou códigos de recuperação.
-recommendation: Use o módulo secrets em Python (secrets.token_urlsafe) ou crypto.randomBytes / crypto.randomUUID em Node.js e Web Crypto API.
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))(?:(?i:token|secret|otp|pin|nonce|salt|csrf|xsrf|password|passwd|senha|api[_-]?key|session[_-]?(?:id|key|token)|reset[_-]?(?:code|token)|verification[_-]?code|auth[_-]?code))(?:(?![A-Za-z])|(?=[A-Z][a-z]))(?!(?:_?(?i:delay|timeout|index|idx|count|length|len|size|max|min|rate|interval|duration|jitter|ttl|angle|speed|score|ratio|error|msg|message|help|label|hint|prompt|placeholder|regex|pattern))\b)\w*\s*[:=]\s*(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*\bMath\.random\s*\('
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\bMath\.random\s*\(\s*\)\.toString\s*\(\s*(?:36|16)\s*\)'
+description: >
+  Geradores estatísticos como o módulo random do Python (e numpy.random) ou Math.random()
+  do JavaScript são previsíveis e não possuem entropia criptográfica, permitindo adivinhar
+  tokens de sessão, chaves de API, OTPs ou códigos de recuperação. Em Python a detecção é
+  estrutural via AST (aceitando secrets, os.urandom e random.SystemRandom); em JavaScript
+  a análise atua linha a linha por expressão regular.
+recommendation: >
+  Use o módulo secrets em Python (secrets.token_urlsafe, secrets.token_hex, secrets.randbelow)
+  ou random.SystemRandom; em Node.js e navegadores use crypto.randomBytes, crypto.randomUUID,
+  crypto.randomInt ou Web Crypto API (crypto.getRandomValues).
 bad_example: 'reset_token = str(random.randint(100000, 999999))'
 good_example: 'reset_token = secrets.token_urlsafe(32)'
 references:

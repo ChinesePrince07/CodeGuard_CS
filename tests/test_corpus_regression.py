@@ -21,7 +21,6 @@ def fires(rule_id: str, code: str, lang: str = "python") -> bool:
 
 # Regras cujo bad_example no catálogo ainda aguarda correção
 KNOWN_BAD_EXAMPLES: dict[str, str] = {
-    "CG-002": "Dono: Thiago (P5) — bad_example atual não dispara no regex",
     "CG-018": "Dono: Thiago (P5) — bad_example atual não dispara",
 }
 
