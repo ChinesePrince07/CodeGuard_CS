@@ -99,6 +99,70 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
         self.assertEqual((py.findings, len(py.ignored_findings)), ([], 1))
         self.assertEqual((js.findings, len(js.ignored_findings)), ([], 1))
 
+    def test_codeguard_ignore_on_decorated_routes(self) -> None:
+        # 1. Marcador na linha do def
+        on_def = self._scan_rule(
+            "CG-013",
+            '@app.route("/admin")\ndef admin():  # codeguard:ignore CG-013\n    return "ok"\n',
+            "python",
+            "app.py",
+        )
+        self.assertEqual(len(on_def.findings), 0)
+        self.assertEqual(len(on_def.ignored_findings), 1)
+        self.assertEqual(on_def.ignored_findings[0].rule_id, "CG-013")
+
+        # 2. Marcador na linha do decorador
+        on_decorator = self._scan_rule(
+            "CG-013",
+            '@app.route("/admin")  # codeguard:ignore CG-013\ndef admin():\n    return "ok"\n',
+            "python",
+            "app.py",
+        )
+        self.assertEqual(len(on_decorator.findings), 0)
+        self.assertEqual(len(on_decorator.ignored_findings), 1)
+        self.assertEqual(on_decorator.ignored_findings[0].rule_id, "CG-013")
+
+        # 3. Marcador na linha imediatamente acima do primeiro decorador
+        above_decorator = self._scan_rule(
+            "CG-013",
+            '# codeguard:ignore CG-013\n@app.route("/admin")\n@other_dec\ndef admin():\n    return "ok"\n',
+            "python",
+            "app.py",
+        )
+        self.assertEqual(len(above_decorator.findings), 0)
+        self.assertEqual(len(above_decorator.ignored_findings), 1)
+        self.assertEqual(above_decorator.ignored_findings[0].rule_id, "CG-013")
+
+        # 4. Também funciona para CG-014 (IDOR em rota decorada)
+        idor_ignored = self._scan_rule(
+            "CG-014",
+            '@app.get("/users/<int:user_id>")  # codeguard:ignore CG-014\ndef get_user(user_id):\n    return User.query.get(user_id)\n',
+            "python",
+            "app.py",
+        )
+        self.assertEqual(len(idor_ignored.findings), 0)
+        self.assertEqual(len(idor_ignored.ignored_findings), 1)
+
+        # 5. Ignore de outra regra (CG-001) não suprime CG-013
+        wrong_rule = self._scan_rule(
+            "CG-013",
+            '@app.route("/admin")  # codeguard:ignore CG-001\ndef admin():\n    return "ok"\n',
+            "python",
+            "app.py",
+        )
+        self.assertEqual(len(wrong_rule.findings), 1)
+        self.assertEqual(len(wrong_rule.ignored_findings), 0)
+
+        # 6. Marcador dentro de string não suprime
+        in_string = self._scan_rule(
+            "CG-013",
+            'msg = "# codeguard:ignore CG-013"\n@app.route("/admin")\ndef admin():\n    return "# codeguard:ignore CG-013"\n',
+            "python",
+            "app.py",
+        )
+        self.assertEqual(len(in_string.findings), 1)
+        self.assertEqual(len(in_string.ignored_findings), 0)
+
     def test_upload_homonym_files_get_distinct_display_names(self) -> None:
         res = CodeGuardScanner().scan_uploaded_files([("app.py", b"eval(a)"), ("app.py", b"eval(b)")])
         self.assertEqual(res.scanned_files, ["app.py", "app.py (2)"])
@@ -127,6 +191,7 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
             code = main(["scan", str(Path(__file__).parent / "samples" / "flask_app" / "safe"), "--disable-rule", "CG-0088"])
         self.assertEqual(code, 0)
         self.assertIn("CG-0088", err.getvalue())
+
     def test_pathological_python_does_not_crash_scan(self) -> None:
         """RecursionError no ast.parse/checkers vira ScanError e não derruba o scan (nem os outros arquivos)."""
         deep = "x = " + "+".join(["1"] * 60000) + "\n"
