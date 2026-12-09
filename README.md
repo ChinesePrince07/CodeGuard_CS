@@ -14,7 +14,7 @@ O **CodeGuard** analisa arquivos individuais, trechos colados, diretórios ou pa
 
 ### Pré-requisitos
 
-- **Python 3.11 ou 3.12**
+- **Python 3.11 ou superior** (testado em 3.11 e 3.12)
 
 ### 1. Instalar dependências
 
