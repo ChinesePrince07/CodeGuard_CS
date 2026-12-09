@@ -182,4 +182,51 @@ CASES: list[Case] = [
             return escape(c)
         """,
     ),
+    # --- Ajuste 2: literais puros e definições não são XSS ---
+    neg(
+        "CG-007",
+        "javascript",
+        "atribuição de string literal pura ao innerHTML",
+        """
+        output.innerHTML = "[console ready]";
+        form.innerHTML = '&gt;&gt;&gt; ';
+        """,
+    ),
+    neg(
+        "CG-007",
+        "javascript",
+        "append de literal e template literal sem interpolação",
+        """
+        lista.innerHTML += '<li>fixo</li>';
+        caixa.outerHTML = `<div>fixo</div>`;
+        """,
+    ),
+    pos(
+        "CG-007",
+        "javascript",
+        "innerHTML com concatenação de variável",
+        """
+        el.innerHTML = "<b>" + nome + "</b>";
+        """,
+    ),
+    pos(
+        "CG-007",
+        "javascript",
+        "innerHTML com template literal interpolado",
+        """
+        el.innerHTML = `<b>${nome}</b>`;
+        """,
+    ),
+    neg(
+        "CG-007",
+        "python",
+        "definição de render_template_string e class Markup não disparam",
+        """
+        def render_template_string(source, **context):
+            return source
+
+        class Markup(str):
+            pass
+        """,
+    ),
 ]

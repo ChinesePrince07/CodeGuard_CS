@@ -99,6 +99,70 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
         self.assertEqual((py.findings, len(py.ignored_findings)), ([], 1))
         self.assertEqual((js.findings, len(js.ignored_findings)), ([], 1))
 
+    def test_codeguard_ignore_on_decorated_routes(self) -> None:
+        # 1. Marcador na linha do def
+        on_def = self._scan_rule(
+            "CG-013",
+            '@app.route("/admin")\ndef admin():  # codeguard:ignore CG-013\n    return "ok"\n',
+            "python",
+            "app.py",
+        )
+        self.assertEqual(len(on_def.findings), 0)
+        self.assertEqual(len(on_def.ignored_findings), 1)
+        self.assertEqual(on_def.ignored_findings[0].rule_id, "CG-013")
+
+        # 2. Marcador na linha do decorador
+        on_decorator = self._scan_rule(
+            "CG-013",
+            '@app.route("/admin")  # codeguard:ignore CG-013\ndef admin():\n    return "ok"\n',
+            "python",
+            "app.py",
+        )
+        self.assertEqual(len(on_decorator.findings), 0)
+        self.assertEqual(len(on_decorator.ignored_findings), 1)
+        self.assertEqual(on_decorator.ignored_findings[0].rule_id, "CG-013")
+
+        # 3. Marcador na linha imediatamente acima do primeiro decorador
+        above_decorator = self._scan_rule(
+            "CG-013",
+            '# codeguard:ignore CG-013\n@app.route("/admin")\n@other_dec\ndef admin():\n    return "ok"\n',
+            "python",
+            "app.py",
+        )
+        self.assertEqual(len(above_decorator.findings), 0)
+        self.assertEqual(len(above_decorator.ignored_findings), 1)
+        self.assertEqual(above_decorator.ignored_findings[0].rule_id, "CG-013")
+
+        # 4. Também funciona para CG-014 (IDOR em rota decorada)
+        idor_ignored = self._scan_rule(
+            "CG-014",
+            '@app.get("/users/<int:user_id>")  # codeguard:ignore CG-014\ndef get_user(user_id):\n    return User.query.get(user_id)\n',
+            "python",
+            "app.py",
+        )
+        self.assertEqual(len(idor_ignored.findings), 0)
+        self.assertEqual(len(idor_ignored.ignored_findings), 1)
+
+        # 5. Ignore de outra regra (CG-001) não suprime CG-013
+        wrong_rule = self._scan_rule(
+            "CG-013",
+            '@app.route("/admin")  # codeguard:ignore CG-001\ndef admin():\n    return "ok"\n',
+            "python",
+            "app.py",
+        )
+        self.assertEqual(len(wrong_rule.findings), 1)
+        self.assertEqual(len(wrong_rule.ignored_findings), 0)
+
+        # 6. Marcador dentro de string não suprime
+        in_string = self._scan_rule(
+            "CG-013",
+            'msg = "# codeguard:ignore CG-013"\n@app.route("/admin")\ndef admin():\n    return "# codeguard:ignore CG-013"\n',
+            "python",
+            "app.py",
+        )
+        self.assertEqual(len(in_string.findings), 1)
+        self.assertEqual(len(in_string.ignored_findings), 0)
+
     def test_upload_homonym_files_get_distinct_display_names(self) -> None:
         res = CodeGuardScanner().scan_uploaded_files([("app.py", b"eval(a)"), ("app.py", b"eval(b)")])
         self.assertEqual(res.scanned_files, ["app.py", "app.py (2)"])
@@ -127,6 +191,7 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
             code = main(["scan", str(Path(__file__).parent / "samples" / "flask_app" / "safe"), "--disable-rule", "CG-0088"])
         self.assertEqual(code, 0)
         self.assertIn("CG-0088", err.getvalue())
+
     def test_pathological_python_does_not_crash_scan(self) -> None:
         """RecursionError no ast.parse/checkers vira ScanError e não derruba o scan (nem os outros arquivos)."""
         deep = "x = " + "+".join(["1"] * 60000) + "\n"
@@ -339,7 +404,7 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
 
     def test_exporters_escape_html_and_produce_valid_json_sarif(self) -> None:
         scanner = CodeGuardScanner()
-        res = scanner.scan_snippet('el.innerHTML = "<script>alert(1)</script>";', language="javascript")
+        res = scanner.scan_snippet('el.innerHTML = "<script>alert(1)</script>" + userInput;', language="javascript")
 
         json_out = json.loads(export_json(res))
         self.assertEqual(json_out["summary"]["total_findings"], 1)
@@ -378,13 +443,14 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
                 "description: Telnet transmite credenciais sem criptografia.\n"
                 "recommendation: Substitua Telnet por SSH (Paramiko).\n"
                 "bad_example: 'import telnetlib'\n"
-                "good_example: 'import paramiko'\n",
+                "good_example: 'import paramiko'\n"
+                "references:\n"
+                "  - https://cwe.mitre.org/data/definitions/319.html\n",
                 encoding="utf-8",
             )
             scanner = CodeGuardScanner(rules_dir=tmpdir)
             res = scanner.scan_snippet("import telnetlib\n", language="python")
             self.assertEqual([f.rule_id for f in res.findings], ["CG-900"])
-
 
 class TestBenchmarkAndSampleProjects(unittest.TestCase):
     def test_all_sample_projects_match_ground_truth_and_safe_versions_have_zero_alerts(self) -> None:
@@ -458,5 +524,85 @@ class TestBenchmarkAndSampleProjects(unittest.TestCase):
         self.assertEqual(rc_ok, 0, "precisao igual ao minimo (padrao) deve retornar 0")
 
 
+class TestRuleActivationRF17(unittest.TestCase):
+    def test_yaml_enabled_false_excluded_by_default_and_included_when_requested(self) -> None:
+        from codeguard.core.rule_loader import load_rules
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            (base / "cg_901_disabled.yaml").write_text(
+                "id: CG-901\n"
+                "name: Regra desativada\n"
+                "languages: [python]\n"
+                "severity: low\n"
+                "category: A05:2021 - Security Misconfiguration\n"
+                "cwe: CWE-16\n"
+                "engine: regex\n"
+                "enabled: false\n"
+                "pattern: '\\bdebug_flag\\b'\n"
+                "description: Desc.\n"
+                "recommendation: Rec.\n"
+                "bad_example: 'debug_flag = 1'\n"
+                "good_example: 'debug_flag = 0'\n"
+                "references:\n"
+                "  - https://cwe.mitre.org/data/definitions/16.html\n",
+                encoding="utf-8",
+            )
+            (base / "cg_902_enabled.yaml").write_text(
+                "id: CG-902\n"
+                "name: Regra ativa\n"
+                "languages: [python]\n"
+                "severity: high\n"
+                "category: A05:2021 - Security Misconfiguration\n"
+                "cwe: CWE-16\n"
+                "engine: regex\n"
+                "enabled: true\n"
+                "pattern: '\\bprod_flag\\b'\n"
+                "description: Desc.\n"
+                "recommendation: Rec.\n"
+                "bad_example: 'prod_flag = 1'\n"
+                "good_example: 'prod_flag = 0'\n"
+                "references:\n"
+                "  - https://cwe.mitre.org/data/definitions/16.html\n",
+                encoding="utf-8",
+            )
+
+            active = load_rules(base)
+            self.assertEqual([r.id for r in active], ["CG-902"])
+
+            all_rules = load_rules(base, include_disabled=True)
+            self.assertEqual([r.id for r in all_rules], ["CG-901", "CG-902"])
+
+            scanner = CodeGuardScanner(rules_dir=base)
+            res = scanner.scan_snippet("debug_flag = 1\nprod_flag = 1\n", language="python")
+            self.assertEqual([f.rule_id for f in res.findings], ["CG-902"])
+
+    def test_disabled_and_enabled_rule_ids_and_min_severity_combination(self) -> None:
+        sample = (
+            'API_KEY = "sk-1234567890abcdef"\n'  # CG-001 (HIGH)
+            "eval(user_expr)\n"  # CG-005 (CRITICAL)
+            'os.system("id")\n'  # CG-006 (CRITICAL)
+        )
+
+        # disabled_rule_ids remove apenas CG-005
+        res_disabled = CodeGuardScanner(config=ScanConfig(disabled_rule_ids={"CG-005"})).scan_snippet(
+            sample, language="python"
+        )
+        self.assertEqual(sorted(f.rule_id for f in res_disabled.findings), ["CG-001", "CG-006"])
+
+        # enabled_rule_ids restringe apenas a CG-001 e CG-006; min_severity=CRITICAL filtra CG-001
+        res_combo = CodeGuardScanner(
+            config=ScanConfig(enabled_rule_ids={"CG-001", "CG-006"}, min_severity=Severity.CRITICAL)
+        ).scan_snippet(sample, language="python")
+        self.assertEqual([f.rule_id for f in res_combo.findings], ["CG-006"])
+
+    def test_disabled_rule_produces_neither_finding_nor_ignored_finding(self) -> None:
+        code = 'API_KEY = "sk-1234567890abcdef"  # codeguard:ignore CG-001\n'
+        res = CodeGuardScanner(config=ScanConfig(disabled_rule_ids={"CG-001"})).scan_snippet(
+            code, language="python"
+        )
+        self.assertEqual(res.findings, [])
+        self.assertEqual(res.ignored_findings, [])
+        
 if __name__ == "__main__":
     unittest.main()

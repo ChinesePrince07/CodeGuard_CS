@@ -9,15 +9,18 @@ engine: hybrid
 ast_check: command_injection
 # Padrões JavaScript (em Python a detecção é feita pelo checker AST command_injection).
 patterns:
-  - '\bchild_process\.(?:exec|execSync)\s*\('
+  - '\b(?:child_process|childProcess|cp)\.(?:exec|execSync)\s*\('
   - '\bexec(?:Sync)?\s*\(\s*(?:`[^`]*\$\{|["''][^"'']*["'']\s*\+)'
   - '\b(?:spawn|spawnSync)\s*\([^)]*\{[^}]*\bshell\s*:\s*true\b'
+  - '(?<![.\w$])(?<!function )exec(?:Sync)?\s*\(\s*[A-Za-z_$][\w$.]*\s*(?:,|\)(?!\s*\{))'
 description: >
   Invocar comandos do sistema via shell interpretado (os.system, os.popen,
   subprocess.getoutput/getstatusoutput, asyncio.create_subprocess_shell, subprocess.*
   com shell diferente de False, child_process.exec e spawn/spawnSync com shell: true)
   permite injeção de metacaracteres (; && | $()) para executar comandos arbitrários no
   servidor. Em Python, shell=<variável> é sinalizado como uso provável de shell.
+  Em JavaScript, cobre também os aliases cp/childProcess e exec(variável) chamado diretamente
+  (desestruturado de child_process); exec com expressão complexa como argumento não é detectado.
   Limitação conhecida: chamadas a exec(cmd) desestruturado de child_process sem o
   prefixo child_process. não são detectadas pela análise linha a linha em JavaScript.
 recommendation: Use APIs que separam o executável da lista de argumentos sem invocar o shell (subprocess.run([...], shell=False) em Python ou child_process.execFile em Node.js).

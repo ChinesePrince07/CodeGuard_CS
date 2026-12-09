@@ -7,7 +7,7 @@ name = "codeguard"
 version = "1.0.0"
 description = "Ferramenta leve, explicavel e baseada em regras para apoio à revisao de codigo seguro."
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11"
 dependencies = [
     "PyYAML>=6.0.1",
     "Jinja2>=3.1.4",
@@ -32,7 +32,7 @@ python_files = ["test_*.py"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-extend-exclude = ["tests/samples", "auditoria"]
+extend-exclude = ["tests/samples", "tests/corpus", "auditoria"]
 
 [tool.ruff.lint]
 # Lint essencial de erros (pyflakes + erros de sintaxe/estilo do pycodestyle).
