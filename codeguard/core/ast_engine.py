@@ -2858,6 +2858,274 @@ def _check_debug_mode(
         scan_stmts(tree.body, set(), set(_DEBUG_DEFAULT_APPS))
     return hits
 
+_HTTP_VERBS = {"get", "post", "put", "delete", "patch", "head", "options", "request"}
+
+_TLS_VERIFY_FUNCS = (
+    {f"requests.{m}" for m in _HTTP_VERBS}
+    | {f"httpx.{m}" for m in _HTTP_VERBS}
+    | {"httpx.Client", "httpx.AsyncClient"}
+)
+
+_HTTP_CLIENT_CTORS = {"requests.Session", "httpx.Client", "httpx.AsyncClient"}
+_AIOHTTP_SESSION_CTORS = {"aiohttp.ClientSession"}
+_SSL_CONTEXT_CTORS = {"ssl.create_default_context", "ssl.SSLContext"}
+_URLLIB3_POOL_CTORS = {
+    "urllib3.PoolManager",
+    "urllib3.ProxyManager",
+    "urllib3.HTTPSConnectionPool",
+    "urllib3.connectionpool.HTTPSConnectionPool",
+}
+
+
+def _is_false_value(node: Optional[ast.AST], false_vars: set[str]) -> bool:
+    if node is None:
+        return False
+    if isinstance(node, ast.Constant) and node.value is False:
+        return True
+    return isinstance(node, ast.Name) and node.id in false_vars
+
+
+def _is_cert_none_value(
+    node: Optional[ast.AST],
+    imports: dict[str, str],
+    doc_ids: set[int],
+) -> bool:
+    if node is None:
+        return False
+    if _resolved_name(node, imports) == "ssl.CERT_NONE":
+        return True
+    raw = _const_str(node, doc_ids)
+    return raw is not None and raw.strip().upper() == "CERT_NONE"
+
+
+def _check_insecure_tls(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-010: Verificação de certificado TLS/SSL desabilitada em clientes Python."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+    imports = _import_map(tree)
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    def register_var(
+        target: Optional[ast.AST],
+        val: Optional[ast.AST],
+        false_vars: set[str],
+        http_clients: set[str],
+        aiohttp_sessions: set[str],
+        ssl_contexts: set[str],
+    ) -> None:
+        key = _dotted_name(target) if isinstance(target, (ast.Name, ast.Attribute)) else ""
+        if not key:
+            return
+        if isinstance(target, ast.Name):
+            if isinstance(val, ast.Constant) and val.value is False:
+                false_vars.add(key)
+            else:
+                false_vars.discard(key)
+        if isinstance(val, ast.Call):
+            ctor = _resolved_name(val.func, imports)
+            if ctor in _HTTP_CLIENT_CTORS:
+                http_clients.add(key)
+            elif ctor in _AIOHTTP_SESSION_CTORS:
+                aiohttp_sessions.add(key)
+            elif ctor in _SSL_CONTEXT_CTORS:
+                ssl_contexts.add(key)
+
+    def inspect_expr(
+        expr: Optional[ast.AST],
+        false_vars: set[str],
+        http_clients: set[str],
+        aiohttp_sessions: set[str],
+    ) -> None:
+        if expr is None:
+            return
+        for sub in ast.walk(expr):
+            if not isinstance(sub, ast.Call):
+                continue
+            resolved = _resolved_name(sub.func, imports)
+
+            if resolved == "ssl._create_unverified_context":
+                add_hit(sub)
+                continue
+
+            if resolved in _TLS_VERIFY_FUNCS:
+                if any(
+                    kw.arg == "verify" and _is_false_value(kw.value, false_vars)
+                    for kw in sub.keywords
+                ):
+                    add_hit(sub)
+                continue
+
+            if resolved == "aiohttp.TCPConnector":
+                if any(
+                    kw.arg in ("ssl", "verify_ssl") and _is_false_value(kw.value, false_vars)
+                    for kw in sub.keywords
+                ):
+                    add_hit(sub)
+                continue
+
+            if resolved in _URLLIB3_POOL_CTORS:
+                if any(
+                    kw.arg == "cert_reqs" and _is_cert_none_value(kw.value, imports, doc_ids)
+                    for kw in sub.keywords
+                ):
+                    add_hit(sub)
+                continue
+
+            if isinstance(sub.func, ast.Attribute):
+                method = sub.func.attr
+                owner_node = sub.func.value
+                owner_key = (
+                    _dotted_name(owner_node)
+                    if isinstance(owner_node, (ast.Name, ast.Attribute))
+                    else ""
+                )
+                inline_ctor = (
+                    _resolved_name(owner_node.func, imports)
+                    if isinstance(owner_node, ast.Call)
+                    else ""
+                )
+                if (
+                    owner_key in http_clients or inline_ctor in _HTTP_CLIENT_CTORS
+                ) and method in _HTTP_VERBS:
+                    if any(
+                        kw.arg == "verify" and _is_false_value(kw.value, false_vars)
+                        for kw in sub.keywords
+                    ):
+                        add_hit(sub)
+                elif (
+                    owner_key in aiohttp_sessions or inline_ctor in _AIOHTTP_SESSION_CTORS
+                ) and method in _HTTP_VERBS:
+                    if any(
+                        kw.arg in ("ssl", "verify_ssl") and _is_false_value(kw.value, false_vars)
+                        for kw in sub.keywords
+                    ):
+                        add_hit(sub)
+
+    def check_attr_assign(
+        target: ast.AST,
+        val: Optional[ast.AST],
+        owner_node: ast.AST,
+        false_vars: set[str],
+        http_clients: set[str],
+        ssl_contexts: set[str],
+    ) -> None:
+        if val is not None and _resolved_name(val, imports) == "ssl._create_unverified_context":
+            add_hit(owner_node)
+            return
+        if not isinstance(target, ast.Attribute):
+            return
+        owner_key = (
+            _dotted_name(target.value)
+            if isinstance(target.value, (ast.Name, ast.Attribute))
+            else ""
+        )
+        if target.attr == "verify_mode" and _is_cert_none_value(val, imports, doc_ids):
+            add_hit(owner_node)
+        elif (
+            target.attr == "check_hostname"
+            and owner_key in ssl_contexts
+            and _is_false_value(val, false_vars)
+        ):
+            add_hit(owner_node)
+        elif (
+            target.attr == "verify"
+            and owner_key in http_clients
+            and _is_false_value(val, false_vars)
+        ):
+            add_hit(owner_node)
+
+    def scan_scope(
+        stmts: list[ast.stmt],
+        inherited_false: set[str],
+        inherited_http: set[str],
+        inherited_aio: set[str],
+        inherited_ssl: set[str],
+    ) -> None:
+        false_vars = set(inherited_false)
+        http_clients = set(inherited_http)
+        aiohttp_sessions = set(inherited_aio)
+        ssl_contexts = set(inherited_ssl)
+
+        def walk_stmts(block: list[ast.stmt]) -> None:
+            for stmt in block:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    scan_scope(
+                        stmt.body, false_vars, http_clients, aiohttp_sessions, ssl_contexts
+                    )
+                    continue
+
+                if isinstance(stmt, ast.Assign):
+                    inspect_expr(stmt.value, false_vars, http_clients, aiohttp_sessions)
+                    for raw_target in stmt.targets:
+                        for sub_target, sub_val in _iter_assign_pairs(raw_target, stmt.value):
+                            register_var(
+                                sub_target,
+                                sub_val,
+                                false_vars,
+                                http_clients,
+                                aiohttp_sessions,
+                                ssl_contexts,
+                            )
+                            check_attr_assign(
+                                sub_target, sub_val, stmt, false_vars, http_clients, ssl_contexts
+                            )
+                elif isinstance(stmt, ast.AnnAssign):
+                    inspect_expr(stmt.value, false_vars, http_clients, aiohttp_sessions)
+                    register_var(
+                        stmt.target,
+                        stmt.value,
+                        false_vars,
+                        http_clients,
+                        aiohttp_sessions,
+                        ssl_contexts,
+                    )
+                    check_attr_assign(
+                        stmt.target, stmt.value, stmt, false_vars, http_clients, ssl_contexts
+                    )
+                elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                    for item in stmt.items:
+                        inspect_expr(item.context_expr, false_vars, http_clients, aiohttp_sessions)
+                        register_var(
+                            item.optional_vars,
+                            item.context_expr,
+                            false_vars,
+                            http_clients,
+                            aiohttp_sessions,
+                            ssl_contexts,
+                        )
+                    walk_stmts(stmt.body)
+                elif isinstance(stmt, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+                    inspect_expr(
+                        getattr(stmt, "test", None) or getattr(stmt, "iter", None),
+                        false_vars,
+                        http_clients,
+                        aiohttp_sessions,
+                    )
+                    walk_stmts(stmt.body)
+                    walk_stmts(stmt.orelse)
+                elif isinstance(stmt, ast.Try):
+                    walk_stmts(stmt.body)
+                    for handler in stmt.handlers:
+                        walk_stmts(handler.body)
+                    walk_stmts(stmt.orelse)
+                    walk_stmts(stmt.finalbody)
+                else:
+                    inspect_expr(stmt, false_vars, http_clients, aiohttp_sessions)
+
+        walk_stmts(stmts)
+
+    if isinstance(tree, ast.Module):
+        scan_scope(tree.body, set(), set(), set(), set())
+    return hits
+
 AST_CHECK_REGISTRY: dict[
     str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]
 ] = { 
@@ -2867,6 +3135,7 @@ AST_CHECK_REGISTRY: dict[
     "hardcoded_secret": _check_hardcoded_secret,
     "plaintext_password": _check_plaintext_password,
     "weak_hash": _check_weak_hash,
+    "insecure_tls": _check_insecure_tls,
     "unprotected_route": _check_unprotected_routes,
     "idor_route": _check_idor_routes,
     "unvalidated_input": _check_unvalidated_input,
