@@ -167,4 +167,33 @@ CASES: list[Case] = [
             return a + b
         """,
     ),
+    # --- Ajuste 2: conversor type= do framework ---
+    neg(
+        "CG-015",
+        "python",
+        "request.args.get com type=int valida a entrada",
+        """
+        def pagina(db):
+            return db.fetch(request.args.get("page", type=int))
+        """,
+    ),
+    neg(
+        "CG-015",
+        "python",
+        "variável obtida com type=int antes do uso",
+        """
+        def pagina(db):
+            n = request.args.get("n", type=int)
+            return db.fetch(n)
+        """,
+    ),
+    pos(
+        "CG-015",
+        "python",
+        "type=str não valida nada (controle positivo)",
+        """
+        def buscar(db):
+            return db.fetch(request.args.get("q", type=str))
+        """,
+    ),
 ]

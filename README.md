@@ -4,6 +4,7 @@
 
 [![CI](https://github.com/NathaBarbosa/CodeGuard_CS/actions/workflows/ci.yml/badge.svg)](https://github.com/NathaBarbosa/CodeGuard_CS/actions/workflows/ci.yml)
 [![Docker](https://img.shields.io/badge/Docker-ready-0db7c7)](https://github.com/NathaBarbosa/CodeGuard_CS/pkgs/container/codeguard_cs)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE.txt)
 
 O **CodeGuard** analisa arquivos individuais, trechos colados, diretórios ou pacotes `.zip` em **Python**, **JavaScript/Node.js** e manifestos de dependências (`requirements.txt` / `package.json`), identificando padrões inseguros mapeados para o **OWASP Top 10 (2021)** e **CWE**, com descrição clara do problema, comparação entre código inseguro e seguro e exportação de relatórios.
 
@@ -192,23 +193,30 @@ description: Telnet transmite credenciais e comandos em texto claro na rede.
 recommendation: 'Utilize conexões criptografadas via SSH (ex.: biblioteca Paramiko).'
 bad_example: 'import telnetlib'
 good_example: 'import paramiko'
+references:
+  - https://cwe.mitre.org/data/definitions/319.html
 ```
 
 ---
 
 ## Supressão Auditável de Falsos Positivos (`codeguard:ignore`)
 
-Para suprimir um falso positivo revisado mantendo rastreabilidade no relatório (contagem de ignorados):
+Para suprimir um falso positivo revisado mantendo rastreabilidade no relatório (`ignored_findings`, RF-33):
 
 ```python
-# Ignora apenas a regra CG-001 nesta linha:
+# 1. Na mesma linha do achado:
 API_KEY = "chave_ficticia_ambiente_teste"  # codeguard:ignore CG-001
 
-# Ignora todas as regras nesta linha:
-os.system("echo teste_local")  # codeguard:ignore
-```
+# 2. Na linha imediatamente acima (quando for somente comentário):
+# codeguard:ignore
+os.system("echo teste_local")
 
-Em JavaScript, use `// codeguard:ignore CG-001`.
+# 3. Em funções ou rotas com decoradores (Python):
+# Pode ir na linha do decorador, na linha imediatamente acima do primeiro decorador ou na linha do def:
+@app.route("/health")  # codeguard:ignore CG-013
+def health():
+    return "ok"
+```
 
 ---
 
@@ -332,6 +340,12 @@ docker run --rm codeguard-backend python -m codeguard rules
 | 8.6 IA generativa              | Módulo opcional, desligado por padrão, restrito à explicação e sugestão revisível      | Respeita o princípio de ferramenta explicável baseada em regras; inclui modo tutor local offline sem envio externo de dados               |      |              |
 | 8.7 Severidade                 | Fixa por regra (critical, high, medium, low) com pesos transparentes                   | Previsível, auditável e fácil de justificar tecnicamente durante revisões                                                                 |      |              |
 | 8.8 Medição de qualidade       | Benchmark automatizado com 3 projetos vulneráveis + gabarito JSON + versões corrigidas | Permite reportar precisão, recall e F1-Score e comprovar zero alertas nas versões corrigidas                                              |      |              |
+
+---
+
+## Autores
+
+Hellen, Yasmim, Thiago, Yago e Nathã.
 
 ---
 

@@ -469,6 +469,10 @@ def _expr_is_validated(node: ast.AST) -> bool:
             cname = _dotted_name(sub.func).rpartition(".")[2]
             if cname in _SAFE_COERCERS or cname in _SAFE_STR_METHODS:
                 return True
+            # request.args.get('n', type=int): o conversor do próprio framework valida o tipo
+            for kw in sub.keywords:
+                if kw.arg == "type" and _dotted_name(kw.value).rpartition(".")[2] in _SAFE_COERCERS:
+                    return True
     return False
 
 
@@ -2733,6 +2737,21 @@ AST_CHECK_REGISTRY: dict[
     "sensitive_log": _check_sensitive_log,
 }
 
+def _build_decorated_func_ranges(tree: ast.AST) -> dict[int, tuple[int, int]]:
+    """Mapeia cada linha de uma função decorada para (linha_primeiro_decorador, linha_def)."""
+    line_to_range: dict[int, tuple[int, int, int]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.decorator_list:
+            first_dec = min(d.lineno for d in node.decorator_list)
+            def_line = node.lineno
+            end_line = getattr(node, "end_lineno", def_line)
+            span = end_line - first_dec
+            for ln in range(first_dec, end_line + 1):
+                prev = line_to_range.get(ln)
+                if prev is None or span < prev[0]:
+                    line_to_range[ln] = (span, first_dec, def_line)
+    return {ln: (first_dec, def_line) for ln, (_, first_dec, def_line) in line_to_range.items()}
+
 
 def apply_ast_rules(
     content: str,
@@ -2783,6 +2802,7 @@ def apply_ast_rules(
     lines = content.splitlines()
     masked_text, comment_texts = mask_comments(content, "python")
     masked_lines = masked_text.splitlines()
+    decorated_ranges = _build_decorated_func_ranges(tree)
 
     for rule in ast_rules:
         checker = AST_CHECK_REGISTRY.get(rule.ast_check or "")
@@ -2802,13 +2822,28 @@ def apply_ast_rules(
             continue
         for line_num, col_num, custom_snippet in hits:
             raw_line = lines[line_num - 1] if 1 <= line_num <= len(lines) else ""
-            # Supressão só vale em comentário real: na própria linha ou em linha anterior que seja
-            # SOMENTE comentário (útil em decoradores de rota). Marcadores dentro de strings não contam.
-            suppression_reason = check_suppression(line_comment(comment_texts, line_num), rule.id)
-            if not suppression_reason and line_num >= 2:
-                prev_masked = masked_lines[line_num - 2] if line_num - 2 < len(masked_lines) else ""
-                if not prev_masked.strip():
-                    suppression_reason = check_suppression(line_comment(comment_texts, line_num - 1), rule.id)
+            # Supressão só vale em comentário real: na própria linha, na linha anterior (somente
+            # comentário) ou, para funções decoradas, em qualquer linha de [primeiro_decorador..def]
+            # e na linha exclusivamente de comentário imediatamente acima do primeiro decorador.
+            func_span = decorated_ranges.get(line_num)
+            if func_span is not None:
+                first_dec, def_line = func_span
+                candidate_lines = list(range(first_dec, max(def_line, line_num) + 1))
+                suppression_reason = None
+                for cand_ln in candidate_lines:
+                    suppression_reason = check_suppression(line_comment(comment_texts, cand_ln), rule.id)
+                    if suppression_reason:
+                        break
+                if not suppression_reason and first_dec >= 2:
+                    prev_masked = masked_lines[first_dec - 2] if first_dec - 2 < len(masked_lines) else ""
+                    if not prev_masked.strip():
+                        suppression_reason = check_suppression(line_comment(comment_texts, first_dec - 1), rule.id)
+            else:
+                suppression_reason = check_suppression(line_comment(comment_texts, line_num), rule.id)
+                if not suppression_reason and line_num >= 2:
+                    prev_masked = masked_lines[line_num - 2] if line_num - 2 < len(masked_lines) else ""
+                    if not prev_masked.strip():
+                        suppression_reason = check_suppression(line_comment(comment_texts, line_num - 1), rule.id)
             snippet_text = custom_snippet or raw_line.strip()
 
             if suppression_reason:
