@@ -3416,6 +3416,210 @@ def _check_open_cors(
         scan_scope(tree.body, set(), set(), set(), {"cors"})
     return hits
 
+_CSRF_BOOL_SETTINGS = {"WTF_CSRF_ENABLED", "WTF_CSRF_CHECK_DEFAULT"}
+_CSRF_PROTECT_CTORS = {
+    "CSRFProtect",
+    "flask_wtf.CSRFProtect",
+    "flask_wtf.csrf.CSRFProtect",
+    "CsrfProtect",
+}
+_CSRF_EXEMPT_FUNCS = {
+    "csrf_exempt",
+    "django.views.decorators.csrf.csrf_exempt",
+}
+
+
+def _dict_has_csrf_false(
+    node: Optional[ast.AST],
+    false_vars: set[str],
+    doc_ids: set[int],
+) -> bool:
+    if not isinstance(node, ast.Dict):
+        return False
+    for k_node, v_node in zip(node.keys, node.values):
+        k_str = _const_str(k_node, doc_ids)
+        if k_str is not None and k_str.strip().lower() == "csrf":
+            if _is_false_value(v_node, false_vars):
+                return True
+    return False
+
+
+def _check_missing_csrf(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-021: Proteção contra CSRF explicitamente desativada ou isenta em Python."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+    imports = _import_map(tree)
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    def is_exempt_ref(node: ast.AST, csrf_objs: set[str]) -> bool:
+        resolved = _resolved_name(node, imports)
+        if resolved in _CSRF_EXEMPT_FUNCS or resolved.endswith(".csrf_exempt"):
+            return True
+        return (
+            isinstance(node, ast.Attribute)
+            and node.attr == "exempt"
+            and isinstance(node.value, ast.Name)
+            and node.value.id in csrf_objs
+        )
+
+    def is_csrf_form_or_config_call(call_node: ast.Call) -> bool:
+        resolved = _resolved_name(call_node.func, imports)
+        tail = resolved.rpartition(".")[2] or resolved
+        if not tail:
+            return False
+        low = tail.lower()
+        if "form" in low or "csrf" in low or "security" in low or "middleware" in low:
+            return True
+        return tail[0].isupper()
+
+    def inspect_expr(
+        expr: Optional[ast.AST],
+        false_vars: set[str],
+        csrf_objs: set[str],
+    ) -> None:
+        if expr is None:
+            return
+        for sub in ast.walk(expr):
+            if not isinstance(sub, ast.Call):
+                continue
+
+            if is_exempt_ref(sub.func, csrf_objs):
+                add_hit(sub)
+                continue
+
+            if any(is_exempt_ref(arg, csrf_objs) for arg in sub.args):
+                add_hit(sub)
+                continue
+
+            for kw in sub.keywords:
+                if kw.arg == "csrf_enabled" and _is_false_value(kw.value, false_vars):
+                    add_hit(sub)
+                elif (
+                    kw.arg == "csrf"
+                    and _is_false_value(kw.value, false_vars)
+                    and is_csrf_form_or_config_call(sub)
+                ):
+                    add_hit(sub)
+                elif kw.arg == "meta" and _dict_has_csrf_false(kw.value, false_vars, doc_ids):
+                    add_hit(sub)
+
+            if (
+                isinstance(sub.func, ast.Attribute)
+                and sub.func.attr in ("update", "from_mapping")
+                and _dotted_name(sub.func.value).endswith("config")
+            ):
+                bad = any(
+                    kw.arg in _CSRF_BOOL_SETTINGS and _is_false_value(kw.value, false_vars)
+                    for kw in sub.keywords
+                )
+                for arg in sub.args:
+                    if isinstance(arg, ast.Dict):
+                        for k_node, v_node in zip(arg.keys, arg.values):
+                            if (
+                                _const_str(k_node, doc_ids) in _CSRF_BOOL_SETTINGS
+                                and _is_false_value(v_node, false_vars)
+                            ):
+                                bad = True
+                if bad:
+                    add_hit(sub)
+
+    def handle_assign(
+        target: ast.AST,
+        val: Optional[ast.AST],
+        owner_node: ast.AST,
+        false_vars: set[str],
+        csrf_objs: set[str],
+        in_meta_class: bool,
+    ) -> None:
+        if isinstance(target, ast.Name):
+            if isinstance(val, ast.Constant) and val.value is False:
+                false_vars.add(target.id)
+            else:
+                false_vars.discard(target.id)
+            if isinstance(val, ast.Call):
+                ctor = _resolved_name(val.func, imports)
+                if ctor in _CSRF_PROTECT_CTORS or ctor.rpartition(".")[2] in _CSRF_PROTECT_CTORS:
+                    csrf_objs.add(target.id)
+            if target.id in _CSRF_BOOL_SETTINGS and _is_false_value(val, false_vars):
+                add_hit(owner_node)
+            elif in_meta_class and target.id == "csrf" and _is_false_value(val, false_vars):
+                add_hit(owner_node)
+        elif isinstance(target, ast.Attribute):
+            if target.attr in _CSRF_BOOL_SETTINGS and _is_false_value(val, false_vars):
+                add_hit(owner_node)
+        elif isinstance(target, ast.Subscript):
+            key_str = _const_str(target.slice, doc_ids)
+            if key_str in _CSRF_BOOL_SETTINGS and _is_false_value(val, false_vars):
+                add_hit(owner_node)
+
+    def scan_scope(
+        stmts: list[ast.stmt],
+        inherited_false: set[str],
+        inherited_csrf: set[str],
+        in_meta_class: bool = False,
+    ) -> None:
+        false_vars = set(inherited_false)
+        csrf_objs = set(inherited_csrf)
+
+        def walk_stmts(block: list[ast.stmt]) -> None:
+            for stmt in block:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    for dec in stmt.decorator_list:
+                        if is_exempt_ref(dec, csrf_objs):
+                            add_hit(dec)
+                        else:
+                            inspect_expr(dec, false_vars, csrf_objs)
+                    is_meta = isinstance(stmt, ast.ClassDef) and stmt.name == "Meta"
+                    scan_scope(stmt.body, false_vars, csrf_objs, in_meta_class=is_meta)
+                    continue
+
+                if isinstance(stmt, ast.Assign):
+                    inspect_expr(stmt.value, false_vars, csrf_objs)
+                    for raw_target in stmt.targets:
+                        for sub_target, sub_val in _iter_assign_pairs(raw_target, stmt.value):
+                            handle_assign(
+                                sub_target, sub_val, stmt, false_vars, csrf_objs, in_meta_class
+                            )
+                elif isinstance(stmt, ast.AnnAssign):
+                    inspect_expr(stmt.value, false_vars, csrf_objs)
+                    handle_assign(
+                        stmt.target, stmt.value, stmt, false_vars, csrf_objs, in_meta_class
+                    )
+                elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                    for item in stmt.items:
+                        inspect_expr(item.context_expr, false_vars, csrf_objs)
+                    walk_stmts(stmt.body)
+                elif isinstance(stmt, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+                    inspect_expr(
+                        getattr(stmt, "test", None) or getattr(stmt, "iter", None),
+                        false_vars,
+                        csrf_objs,
+                    )
+                    walk_stmts(stmt.body)
+                    walk_stmts(stmt.orelse)
+                elif isinstance(stmt, ast.Try):
+                    walk_stmts(stmt.body)
+                    for handler in stmt.handlers:
+                        walk_stmts(handler.body)
+                    walk_stmts(stmt.orelse)
+                    walk_stmts(stmt.finalbody)
+                else:
+                    inspect_expr(stmt, false_vars, csrf_objs)
+
+        walk_stmts(stmts)
+
+    if isinstance(tree, ast.Module):
+        scan_scope(tree.body, set(), {"csrf"})
+    return hits
+
 AST_CHECK_REGISTRY: dict[
     str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]
 ] = { 
@@ -3427,6 +3631,7 @@ AST_CHECK_REGISTRY: dict[
     "weak_hash": _check_weak_hash,
     "insecure_tls": _check_insecure_tls,
     "open_cors": _check_open_cors,
+    "missing_csrf": _check_missing_csrf,
     "unprotected_route": _check_unprotected_routes,
     "idor_route": _check_idor_routes,
     "unvalidated_input": _check_unvalidated_input,
