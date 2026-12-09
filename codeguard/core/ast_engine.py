@@ -3126,6 +3126,296 @@ def _check_insecure_tls(
         scan_scope(tree.body, set(), set(), set(), set())
     return hits
 
+_CORS_BOOL_SETTINGS = {"CORS_ALLOW_ALL_ORIGINS", "CORS_ORIGIN_ALLOW_ALL"}
+_CORS_ORIGIN_SETTINGS = {"CORS_ALLOWED_ORIGINS", "CORS_ORIGIN_WHITELIST", "CORS_ORIGINS"}
+_CORS_HEADER_METHODS = {"send_header", "add", "set", "set_header", "add_header"}
+_CORS_PERMISSIVE_REGEXES = {".*", ".+", "^.*$", "^.+$", "https?://.*", "^https?://.*$"}
+
+
+def _is_wildcard_origin(
+    node: Optional[ast.AST],
+    wildcard_vars: set[str],
+    doc_ids: set[int],
+) -> bool:
+    if node is None:
+        return False
+    raw = _const_str(node, doc_ids)
+    if raw is not None and raw.strip() == "*":
+        return True
+    if isinstance(node, ast.Name) and node.id in wildcard_vars:
+        return True
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return any(_is_wildcard_origin(el, wildcard_vars, doc_ids) for el in node.elts)
+    return False
+
+
+def _is_permissive_origin_regex(
+    node: Optional[ast.AST],
+    regex_vars: set[str],
+    doc_ids: set[int],
+) -> bool:
+    if node is None:
+        return False
+    raw = _const_str(node, doc_ids)
+    if raw is not None and raw.strip() in _CORS_PERMISSIVE_REGEXES:
+        return True
+    return isinstance(node, ast.Name) and node.id in regex_vars
+
+
+def _resources_has_wildcard(
+    node: Optional[ast.AST],
+    wildcard_vars: set[str],
+    doc_ids: set[int],
+) -> bool:
+    if not isinstance(node, ast.Dict):
+        return False
+    for val in node.values:
+        if _is_wildcard_origin(val, wildcard_vars, doc_ids):
+            return True
+        if isinstance(val, ast.Dict):
+            for k_node, v_node in zip(val.keys, val.values):
+                k_str = _const_str(k_node, doc_ids)
+                if (
+                    k_str is not None
+                    and k_str.strip().lower() == "origins"
+                    and _is_wildcard_origin(v_node, wildcard_vars, doc_ids)
+                ):
+                    return True
+    return False
+
+
+def _check_open_cors(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-012: Política de CORS excessivamente permissiva (*) em Python."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+    imports = _import_map(tree)
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    def is_truthy(node: Optional[ast.AST], true_vars: set[str]) -> bool:
+        return _is_true_constant(node) or (isinstance(node, ast.Name) and node.id in true_vars)
+
+    def inspect_expr(
+        expr: Optional[ast.AST],
+        wildcard_vars: set[str],
+        regex_vars: set[str],
+        cors_objs: set[str],
+    ) -> None:
+        if expr is None:
+            return
+        for sub in ast.walk(expr):
+            if isinstance(sub, ast.Dict):
+                for k_node, v_node in zip(sub.keys, sub.values):
+                    k_str = _const_str(k_node, doc_ids)
+                    if (
+                        k_str is not None
+                        and k_str.strip().lower() == "access-control-allow-origin"
+                        and _is_wildcard_origin(v_node, wildcard_vars, doc_ids)
+                    ):
+                        add_hit(sub)
+                continue
+
+            if not isinstance(sub, ast.Call):
+                continue
+
+            resolved = _resolved_name(sub.func, imports)
+            tail = resolved.rpartition(".")[2] or resolved
+            kw_map = {kw.arg: kw.value for kw in sub.keywords if kw.arg}
+            has_kwargs_star = any(kw.arg is None for kw in sub.keywords)
+
+            is_cors_init_app = (
+                isinstance(sub.func, ast.Attribute)
+                and sub.func.attr == "init_app"
+                and _dotted_name(sub.func.value) in cors_objs
+            )
+            if resolved in ("flask_cors.CORS", "CORS") or is_cors_init_app:
+                # CORS() sem app (Application Factory) configura na chamada init_app(app, ...)
+                if resolved in ("flask_cors.CORS", "CORS") and not sub.args and not sub.keywords:
+                    continue
+                if "origins" in kw_map:
+                    if _is_wildcard_origin(kw_map["origins"], wildcard_vars, doc_ids):
+                        add_hit(sub)
+                elif "resources" in kw_map:
+                    if _resources_has_wildcard(kw_map["resources"], wildcard_vars, doc_ids):
+                        add_hit(sub)
+                elif not has_kwargs_star and (sub.args or is_cors_init_app):
+                    add_hit(sub)
+                continue
+
+            if resolved in ("flask_cors.cross_origin", "cross_origin"):
+                if "origins" in kw_map:
+                    if _is_wildcard_origin(kw_map["origins"], wildcard_vars, doc_ids):
+                        add_hit(sub)
+                elif not has_kwargs_star:
+                    add_hit(sub)
+                continue
+
+            is_cors_mw = tail == "CORSMiddleware"
+            if not is_cors_mw and sub.args:
+                arg0_tail = _resolved_name(sub.args[0], imports).rpartition(".")[2]
+                is_cors_mw = arg0_tail == "CORSMiddleware"
+            if is_cors_mw:
+                if _is_wildcard_origin(
+                    kw_map.get("allow_origins"), wildcard_vars, doc_ids
+                ) or _is_permissive_origin_regex(
+                    kw_map.get("allow_origin_regex"), regex_vars, doc_ids
+                ):
+                    add_hit(sub)
+                continue
+
+            if (
+                isinstance(sub.func, ast.Attribute)
+                and sub.func.attr in _CORS_HEADER_METHODS
+                and len(sub.args) >= 2
+            ):
+                h_name = _const_str(sub.args[0], doc_ids)
+                if (
+                    h_name is not None
+                    and h_name.strip().lower() == "access-control-allow-origin"
+                    and _is_wildcard_origin(sub.args[1], wildcard_vars, doc_ids)
+                ):
+                    add_hit(sub)
+
+    def handle_assign(
+        target: ast.AST,
+        val: Optional[ast.AST],
+        owner_node: ast.AST,
+        true_vars: set[str],
+        wildcard_vars: set[str],
+        regex_vars: set[str],
+        cors_objs: set[str],
+    ) -> None:
+        if isinstance(target, (ast.Name, ast.Attribute)) and isinstance(val, ast.Call):
+            if _resolved_name(val.func, imports) in ("flask_cors.CORS", "CORS"):
+                key = _dotted_name(target)
+                if key:
+                    cors_objs.add(key)
+
+        if isinstance(target, ast.Name):
+            if _is_true_constant(val):
+                true_vars.add(target.id)
+            else:
+                true_vars.discard(target.id)
+            if _is_wildcard_origin(val, wildcard_vars, doc_ids):
+                wildcard_vars.add(target.id)
+            else:
+                wildcard_vars.discard(target.id)
+            if _is_permissive_origin_regex(val, regex_vars, doc_ids):
+                regex_vars.add(target.id)
+            else:
+                regex_vars.discard(target.id)
+
+            if target.id in _CORS_BOOL_SETTINGS and is_truthy(val, true_vars):
+                add_hit(owner_node)
+            elif target.id in _CORS_ORIGIN_SETTINGS and _is_wildcard_origin(
+                val, wildcard_vars, doc_ids
+            ):
+                add_hit(owner_node)
+        elif isinstance(target, ast.Attribute):
+            if target.attr in _CORS_BOOL_SETTINGS and is_truthy(val, true_vars):
+                add_hit(owner_node)
+            elif target.attr in _CORS_ORIGIN_SETTINGS and _is_wildcard_origin(
+                val, wildcard_vars, doc_ids
+            ):
+                add_hit(owner_node)
+        elif isinstance(target, ast.Subscript):
+            key_str = _const_str(target.slice, doc_ids)
+            if key_str is None:
+                return
+            low = key_str.strip().lower()
+            if low in ("access-control-allow-origin", "cors_origins", "cors_allowed_origins"):
+                if _is_wildcard_origin(val, wildcard_vars, doc_ids):
+                    add_hit(owner_node)
+            elif low in ("cors_allow_all_origins", "cors_origin_allow_all"):
+                if is_truthy(val, true_vars):
+                    add_hit(owner_node)
+
+    def scan_scope(
+        stmts: list[ast.stmt],
+        inherited_true: set[str],
+        inherited_wild: set[str],
+        inherited_regex: set[str],
+        inherited_cors: set[str],
+    ) -> None:
+        true_vars = set(inherited_true)
+        wildcard_vars = set(inherited_wild)
+        regex_vars = set(inherited_regex)
+        cors_objs = set(inherited_cors)
+
+        def walk_stmts(block: list[ast.stmt]) -> None:
+            for stmt in block:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    for dec in stmt.decorator_list:
+                        if isinstance(dec, (ast.Name, ast.Attribute)):
+                            if _resolved_name(dec, imports) in (
+                                "flask_cors.cross_origin",
+                                "cross_origin",
+                            ):
+                                add_hit(dec)
+                        else:
+                            inspect_expr(dec, wildcard_vars, regex_vars, cors_objs)
+                    scan_scope(stmt.body, true_vars, wildcard_vars, regex_vars, cors_objs)
+                    continue
+
+                if isinstance(stmt, ast.Assign):
+                    inspect_expr(stmt.value, wildcard_vars, regex_vars, cors_objs)
+                    for raw_target in stmt.targets:
+                        for sub_target, sub_val in _iter_assign_pairs(raw_target, stmt.value):
+                            handle_assign(
+                                sub_target,
+                                sub_val,
+                                stmt,
+                                true_vars,
+                                wildcard_vars,
+                                regex_vars,
+                                cors_objs,
+                            )
+                elif isinstance(stmt, ast.AnnAssign):
+                    inspect_expr(stmt.value, wildcard_vars, regex_vars, cors_objs)
+                    handle_assign(
+                        stmt.target,
+                        stmt.value,
+                        stmt,
+                        true_vars,
+                        wildcard_vars,
+                        regex_vars,
+                        cors_objs,
+                    )
+                elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                    for item in stmt.items:
+                        inspect_expr(item.context_expr, wildcard_vars, regex_vars, cors_objs)
+                    walk_stmts(stmt.body)
+                elif isinstance(stmt, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+                    inspect_expr(
+                        getattr(stmt, "test", None) or getattr(stmt, "iter", None),
+                        wildcard_vars,
+                        regex_vars,
+                        cors_objs,
+                    )
+                    walk_stmts(stmt.body)
+                    walk_stmts(stmt.orelse)
+                elif isinstance(stmt, ast.Try):
+                    walk_stmts(stmt.body)
+                    for handler in stmt.handlers:
+                        walk_stmts(handler.body)
+                    walk_stmts(stmt.orelse)
+                    walk_stmts(stmt.finalbody)
+                else:
+                    inspect_expr(stmt, wildcard_vars, regex_vars, cors_objs)
+
+        walk_stmts(stmts)
+
+    if isinstance(tree, ast.Module):
+        scan_scope(tree.body, set(), set(), set(), {"cors"})
+    return hits
+
 AST_CHECK_REGISTRY: dict[
     str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]
 ] = { 
@@ -3136,6 +3426,7 @@ AST_CHECK_REGISTRY: dict[
     "plaintext_password": _check_plaintext_password,
     "weak_hash": _check_weak_hash,
     "insecure_tls": _check_insecure_tls,
+    "open_cors": _check_open_cors,
     "unprotected_route": _check_unprotected_routes,
     "idor_route": _check_idor_routes,
     "unvalidated_input": _check_unvalidated_input,
