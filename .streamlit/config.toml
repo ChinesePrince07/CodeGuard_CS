@@ -1,0 +1,5 @@
+[theme.light]
+primaryColor = "#5b21b6"
+
+[theme.dark]
+primaryColor = "#8b5cf6"
