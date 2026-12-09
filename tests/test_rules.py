@@ -7,10 +7,12 @@ Testes unitários do catálogo de regras (RNF-07, Seção 7, Seção 12):
 
 from __future__ import annotations
 
+import re
+import time
 import unittest
 
 from codeguard.core.models import ScanConfig
-from codeguard.core.rule_loader import load_rules
+from codeguard.core.rule_loader import load_rules, validate_rule_dict
 from codeguard.core.scanner import CodeGuardScanner
 
 
@@ -31,6 +33,86 @@ class TestCatalogMetadata(unittest.TestCase):
             self.assertTrue(r.cwe.startswith("CWE-"), f"CWE inválido em {r.id}")
             self.assertGreaterEqual(len(r.references), 1, f"Sem referências em {r.id}")
 
+    def test_catalog_regex_patterns_resist_redos_inputs(self) -> None:
+        """Smoke test anti-ReDoS: cada padrão contra 6 entradas hostis em < 0,5 s."""
+        hostile_inputs = [
+            # Formas específicas das regras de injeção/XSS (50k caracteres)
+            "{{" + ("a|" * 25_000),
+            "`SELECT " + ("${a}" * 12_500),
+            ".innerHTML" + (" " * 50_000),
+            # Entradas clássicas de backtracking: repetição seguida de um terminador que nunca casa.
+            # Mantidas curtas (25 repetições): um padrão catastrófico já estoura 0,5 s, sem travar o teste.
+            "a" * 25 + "!",
+            "a " * 25 + "!",
+            "x=" + "'" * 25 + "!",
+        ]
+        for rule in load_rules(include_disabled=True):
+            raw_patterns = ([rule.pattern] if rule.pattern else []) + list(rule.patterns)
+            for idx, pat_str in enumerate(raw_patterns):
+                compiled = re.compile(pat_str)
+                for p_idx, payload in enumerate(hostile_inputs):
+                    start = time.perf_counter()
+                    compiled.search(payload)
+                    elapsed = time.perf_counter() - start
+                    self.assertLess(
+                        elapsed,
+                        0.5,
+                        f"Possível ReDoS na regra {rule.id} (padrão #{idx}, entrada hostil #{p_idx}): {elapsed:.3f}s",
+                    )
+
+
+class TestStrictRuleValidation(unittest.TestCase):
+    @staticmethod
+    def _base_valid_rule() -> dict:
+        return {
+            "id": "CG-999",
+            "name": "Regra de teste",
+            "languages": ["python"],
+            "severity": "high",
+            "category": "A03:2021 - Injection",
+            "cwe": "CWE-89",
+            "engine": "regex",
+            "pattern": r"\bfoo\b",
+            "description": "Descrição de teste.",
+            "recommendation": "Recomendação de teste.",
+            "bad_example": "foo()",
+            "good_example": "bar()",
+            "references": ["https://cwe.mitre.org/data/definitions/89.html"],
+        }
+
+    def test_nested_quantifier_heuristic(self) -> None:
+        from codeguard.core.rule_loader import has_nested_quantifier
+
+        for pattern in ("(a+)+$", r"(\w+\s*)*x", r"(?:\s*\w+)*$", "(a*)*"):
+            with self.subTest(perigoso=pattern):
+                self.assertTrue(has_nested_quantifier(pattern))
+        # Padrões legítimos já usados no catálogo não podem ser rejeitados
+        for pattern in ("(a|b)+", r"(?:[^(){}]|\([^()]*\))+", r"(?:[\w$]*\.)*", "(?:foo|bar)+x", "(abc)+"):
+            with self.subTest(seguro=pattern):
+                self.assertFalse(has_nested_quantifier(pattern))
+
+    def test_rejects_malformed_metadata_with_clear_message(self) -> None:
+        invalid_cases = [
+            ("id inválido XX-1", {"id": "XX-1"}),
+            ("cwe inválido 798", {"cwe": "798"}),
+            ("categoria fora do padrão OWASP", {"category": "Injection"}),
+            ("linguagem não suportada cobol", {"languages": ["cobol"]}),
+            ("good_example vazio", {"good_example": "   "}),
+            ("sem good_example", {"good_example": None}),
+            ("sem references", {"references": []}),
+            ("references sem URL http(s)", {"references": ["OWASP Top 10"]}),
+            ("regex catastrófica (a+)+$", {"pattern": "(a+)+$"}),
+            ("regex catastrófica (\\w+\\s*)*", {"pattern": r"(\w+\s*)*x"}),
+        ]
+        for label, overrides in invalid_cases:
+            with self.subTest(case=label):
+                data = self._base_valid_rule()
+                data.update(overrides)
+                with self.assertRaises(ValueError) as ctx:
+                    validate_rule_dict(data, source_file="rules/custom_bad.yaml")
+                msg = str(ctx.exception)
+                self.assertIn(data["id"] or "<sem-id>", msg)
+                self.assertIn("custom_bad.yaml", msg)
 
 class TestEveryRulePositiveAndNegative(unittest.TestCase):
     def _scan_only_rule(self, rule_id: str, code: str, language: str, filename: str) -> list[str]:

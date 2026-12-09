@@ -149,4 +149,62 @@ CASES: list[Case] = [
         }
         """,
     ),
+    # --- Ajuste 3: aliases de child_process e exec(variável) direto em JavaScript ---
+    pos(
+        "CG-006",
+        "javascript",
+        "alias cp.exec com variável",
+        """
+        const cp = require("child_process");
+        function rodar(cmd) {
+            return cp.exec(cmd);
+        }
+        """,
+    ),
+    pos(
+        "CG-006",
+        "javascript",
+        "exec desestruturado de child_process chamado com variável",
+        """
+        const { exec } = require("child_process");
+        function rodar(cmd) {
+            exec(cmd, (err, out) => console.log(out));
+        }
+        """,
+    ),
+    pos(
+        "CG-006",
+        "javascript",
+        "execSync com propriedade da requisição",
+        """
+        const { execSync } = require("child_process");
+        app.get("/run", (req, res) => res.send(execSync(req.query.cmd)));
+        """,
+    ),
+    neg(
+        "CG-006",
+        "javascript",
+        "definição de função ou método chamado exec não é execução",
+        """
+        function exec(cmd) {
+            return cmd;
+        }
+        class Db {
+            exec(sql) {
+                return sql;
+            }
+        }
+        """,
+    ),
+    neg(
+        "CG-006",
+        "javascript",
+        "RegExp .exec() com variável e função com sufixo exec",
+        """
+        function casar(re, texto) {
+            const m = re.exec(texto);
+            return myexec(texto) || m;
+        }
+        """,
+    ),
 ]
