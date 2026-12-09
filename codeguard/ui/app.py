@@ -141,6 +141,21 @@ SEVERITY_BADGE_EMOJI = {
     Severity.LOW: "🔵 Baixa",
 }
 
+RISK_BADGE = {
+    "Baixo": ("blue", ":material/arrow_downward:"),
+    "Moderado": ("yellow", ":material/arrow_forward:"),
+    "Alto": ("orange", ":material/arrow_upward:"),
+    "Crítico": ("red", ":material/arrow_upward:"),
+}
+
+MODE_UPLOAD = "Upload de Arquivo(s) ou Projeto (.zip)"
+MODE_PASTE = "Colar Trecho de Código"
+MODE_DEMO = "Carregar Exemplo de Demonstração (1 clique)"
+
+
+def _set_input_mode(mode: str) -> None:
+    st.session_state["input_mode"] = mode
+
 def classify_uploads(names, detector=detect_language):
     """Separa os arquivos enviados em (suportados, ignorados). .zip conta como suportado."""
     supported, ignored = [], []
@@ -176,7 +191,12 @@ def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: 
 
     # Painel de Resumo (RF-22, RF-30, RF-33)
     col1, col2, col3, col4, col5 = st.columns(5)
-    col1.metric("Score de Risco", f"{s['risk_score']}/100", s["risk_level"])
+    col1.metric("Score de Risco", f"{s['risk_score']}/100")
+    risk_color, risk_icon = next(
+        (v for k, v in RISK_BADGE.items() if s["risk_level"].startswith(k)),
+        ("gray", None),
+    )
+    col1.badge(s["risk_level"], icon=risk_icon, color=risk_color)
     col2.metric("Total de Achados", s["total_findings"])
     col3.metric("Crítica / Alta", f"{s['by_severity']['critical']} / {s['by_severity']['high']}")
     col4.metric("Média / Baixa", f"{s['by_severity']['medium']} / {s['by_severity']['low']}")
@@ -185,28 +205,28 @@ def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: 
     # Exportação de Relatórios (RF-28, RF-29)
     exp_c1, exp_c2, exp_c3, exp_c4 = st.columns(4)
     exp_c1.download_button(
-        "📄 Exportar Relatório HTML",
+        "Exportar Relatório HTML",
         data=export_html(result),
         file_name="codeguard_relatorio.html",
         mime="text/html",
         width="stretch",
     )
     exp_c2.download_button(
-        "🧾 Exportar Resultado JSON",
+        "Exportar Resultado JSON",
         data=export_json(result),
         file_name="codeguard_resultado.json",
         mime="application/json",
         width="stretch",
     )
     exp_c3.download_button(
-        "📝 Exportar Markdown",
+        "Exportar Markdown",
         data=export_markdown(result),
         file_name="codeguard_relatorio.md",
         mime="text/markdown",
         width="stretch",
     )
     exp_c4.download_button(
-        "🛡️ Exportar SARIF",
+        "Exportar SARIF",
         data=export_sarif(result),
         file_name="codeguard_resultado.sarif.json",
         mime="application/json",
@@ -250,29 +270,45 @@ def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: 
             )
     else:
         # Resumo por Categoria OWASP (RF-22)
-        with st.expander("📊 Distribuição por Categoria OWASP Top 10", expanded=False):
+        with st.expander("Distribuição por Categoria OWASP Top 10", expanded=False):
             for cat, count in s["by_category"].items():
                 st.write(f"- **{cat}**: {count} achado(s)")
 
         # Filtros combináveis (RF-21)
         st.subheader("Filtros de Achados")
-        f_col1, f_col2, f_col3, f_col4 = st.columns(4)
         all_sevs = ["critical", "high", "medium", "low"]
         sev_labels = {"critical": "Crítica", "high": "Alta", "medium": "Média", "low": "Baixa"}
-        selected_sevs = f_col1.multiselect(
+        selected_sevs = st.pills(
             "Severidade",
             options=all_sevs,
+            selection_mode="multi",
             default=all_sevs,
             format_func=lambda x: sev_labels[x],
         )
+
         available_cats = sorted({f.category for f in result.findings})
-        selected_cats = f_col2.multiselect("Categoria OWASP", options=available_cats, default=available_cats)
+        selected_cats = st.pills(
+            "Categoria OWASP",
+            options=available_cats,
+            selection_mode="multi",
+            default=available_cats,
+        )
 
         available_files = sorted({f.file_path for f in result.findings})
-        selected_files = f_col3.multiselect("Arquivo", options=available_files, default=available_files)
+        selected_files = st.pills(
+            "Arquivo",
+            options=available_files,
+            selection_mode="multi",
+            default=available_files,
+        )
 
         available_rules = sorted({f.rule_id for f in result.findings})
-        selected_rules = f_col4.multiselect("Regra", options=available_rules, default=available_rules)
+        selected_rules = st.pills(
+            "Regra",
+            options=available_rules,
+            selection_mode="multi",
+            default=available_rules,
+        )
 
         filtered = [
             f
@@ -352,6 +388,11 @@ def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: 
             ]
             st.dataframe(ig_rows, width="stretch", hide_index=True)
 
+    st.caption(
+        "O CodeGuard usa regras estáticas conhecidas (regex e AST). Ausência de alertas não "
+        "garante ausência de falhas nem substitui revisão humana."
+    )
+
 
 def main() -> None:
     st.set_page_config(
@@ -360,11 +401,171 @@ def main() -> None:
         layout="wide",
     )
 
-    st.title("🛡️ CodeGuard — Apoio à Revisão de Código Seguro")
-    st.caption(
-        "Revisor estático leve, transparente e extensível baseado em regras claras (YAML + Regex + AST). "
-        "O código analisado nunca é executado."
+    st.markdown(
+        """
+        <style>
+        :root {
+            --cg-nav-size: 1.15rem;                        /* botões de modo (Colar trecho etc.) */
+            --cg-tab-size: var(--cg-nav-size);             /* abas, mesmo tamanho dos botões de modo */
+            --cg-blue: light-dark(#1e40af, #1d4ed8);              /* azul */
+            --cg-indigo: light-dark(#3730a3, #4338ca);            /* índigo (início do gradiente) */
+            --cg-accent: light-dark(#5b21b6, #6d28d9);            /* roxo (fim do gradiente) */
+            --cg-accent-soft: light-dark(#5b21b6, #8b5cf6);       /* roxo claro (texto da aba ativa) */
+            --cg-indigo-hover: light-dark(#312e81, #3730a3);      /* índigo no hover */
+            --cg-accent-hover: light-dark(#4c1d95, #5b21b6);      /* roxo no hover */
+        }
+
+        /* Degradê no topo: rola junto com o conteúdo e some ao descer */
+        [data-testid="stMain"] {
+            background-image:
+                radial-gradient(ellipse 80% 22rem at 50% 0%,
+                    light-dark(rgba(109, 40, 217, 0.15), rgba(91, 33, 182, 0.45)), transparent 100%),
+                linear-gradient(180deg,
+                    light-dark(rgba(91, 33, 182, 0.40), rgba(49, 46, 129, 0.55)) 0rem,
+                    light-dark(rgba(91, 33, 182, 0.28), rgba(49, 46, 129, 0.38)) 8rem,
+                    light-dark(rgba(91, 33, 182, 0.14), rgba(49, 46, 129, 0.23)) 15rem,
+                    transparent 26rem);
+            background-size: 100% 26rem;
+            background-repeat: no-repeat;
+            background-attachment: local;
+        }
+        [data-testid="stHeader"] {
+            background: transparent !important;
+        }
+        [data-testid="stMainBlockContainer"] {
+            padding-top: 3rem;
+        }
+        .st-key-app_header {
+            padding: 1rem 1.5rem 0.5rem;
+            margin-bottom: 0.5rem;
+        }
+        .st-key-app_header h1,
+        .st-key-app_header [data-testid="stCaptionContainer"] {
+            text-align: center;
+            justify-content: center;
+        }
+        .st-key-app_header h1 {
+            font-size: clamp(2rem, 4.4vw, 3.6rem) !important;
+            line-height: 1.15;
+            color: light-dark(#3b0764, #ffffff) !important;
+            letter-spacing: 0.02em;
+        }
+        .st-key-app_header [data-testid="stCaptionContainer"],
+        .st-key-app_header [data-testid="stCaptionContainer"] p {
+            font-size: clamp(0.85rem, 1.3vw, 1.05rem) !important;
+            line-height: 1.5;
+            color: light-dark(rgba(59, 7, 100, 0.90), rgba(255, 255, 255, 0.88)) !important;
+        }
+
+        /* Abas centralizadas, em negrito */
+        div[data-baseweb="tab-list"],
+        div[role="tablist"] {
+            justify-content: center;
+            width: 100%;
+            gap: 2.5rem;
+        }
+        div[data-baseweb="tab-list"] button,
+        div[data-baseweb="tab-list"] button *,
+        div[role="tablist"] button,
+        div[role="tablist"] button * {
+            font-size: var(--cg-tab-size, 1.15rem) !important;
+            font-weight: 700 !important;
+        }
+
+        /* Aba selecionada e linha indicadora em roxo */
+        div[role="tablist"] button[aria-selected="true"],
+        div[role="tablist"] button[aria-selected="true"] * {
+            color: var(--cg-accent-soft, #8b5cf6) !important;
+        }
+        div[data-baseweb="tab-highlight"] {
+            background: linear-gradient(90deg, var(--cg-blue), var(--cg-accent)) !important;
+        }
+
+        /* Botões de modo de envio, no estilo do botão Deploy (sem borda) */
+        .st-key-mode_selector button {
+            min-height: 3.5rem;
+            border: none !important;
+            box-shadow: none !important;
+            outline: none !important;
+        }
+        .st-key-mode_selector button[kind="secondary"],
+        .st-key-mode_selector button[data-testid="stBaseButton-secondary"] {
+            background: transparent !important;
+        }
+        .st-key-mode_selector button[kind="secondary"]:hover,
+        .st-key-mode_selector button[data-testid="stBaseButton-secondary"]:hover {
+            background: light-dark(rgba(91, 33, 182, 0.25), rgba(109, 40, 217, 0.18)) !important;
+        }
+        .st-key-mode_selector button p {
+            font-size: var(--cg-nav-size);
+            font-weight: 700;
+        }
+
+        /* Todos os botões primários (modo selecionado, Analisar Arquivos, Analisar Trecho, Carregar e Analisar Exemplo) */
+        button[kind="primary"],
+        button[data-testid="stBaseButton-primary"] {
+            background: linear-gradient(135deg, var(--cg-indigo), var(--cg-accent)) !important;
+            border-color: var(--cg-accent) !important;
+            color: #ffffff !important;
+        }
+        button[kind="primary"]:hover,
+        button[data-testid="stBaseButton-primary"]:hover {
+            background: linear-gradient(135deg, var(--cg-indigo-hover), var(--cg-accent-hover)) !important;
+            border-color: var(--cg-accent-hover) !important;
+        }
+
+        /* Texto dos botões primários em negrito */
+        button[kind="primary"] p,
+        button[data-testid="stBaseButton-primary"] p {
+            font-weight: 700;
+        }
+
+        /* Botões de exportar: visual padrão, negrito e fundo roxo suave só no hover */
+        [data-testid="stDownloadButton"] button p {
+            font-weight: 700;
+        }
+        [data-testid="stDownloadButton"] button:hover {
+            background: light-dark(rgba(91, 33, 182, 0.25), rgba(109, 40, 217, 0.18)) !important;
+        }
+        
+        /* Texto explicativo do uploader menor */
+        [data-testid="stFileUploader"] [data-testid="stWidgetLabel"] p {
+            font-size: 0.8rem;
+        }
+
+        /* Métricas e títulos de seção em negrito */
+        [data-testid="stMetricLabel"],
+        [data-testid="stMetricLabel"] p,
+        [data-testid="stMetricValue"] {
+            font-weight: 700;
+        }
+        [data-testid="stHeading"] h3 {
+            font-weight: 700;
+        }
+
+        /* Cartões de métrica e expanders com contorno roxo suave */
+        [data-testid="stMetric"] {
+            background: light-dark(rgba(91, 33, 182, 0.10), rgba(109, 40, 217, 0.08));
+            border: 1px solid light-dark(rgba(91, 33, 182, 0.45), rgba(109, 40, 217, 0.30));
+            border-radius: 0.75rem;
+            padding: 0.75rem 1rem;
+        }
+        [data-testid="stExpander"] details {
+            border-color: light-dark(rgba(91, 33, 182, 0.45), rgba(109, 40, 217, 0.30));
+            border-radius: 0.75rem;
+        }
+        
+        </style>
+        """,
+        unsafe_allow_html=True,
     )
+
+    with st.container(key="app_header"):
+        st.title("CodeGuard — Apoio à Revisão de Código Seguro")
+        st.caption(
+            "Revisor estático leve, transparente e extensível baseado em regras claras (YAML + Regex + AST). "
+            "O código analisado nunca é executado."
+        )
 
     try:
         all_rules = load_rules()
@@ -374,7 +575,7 @@ def main() -> None:
 
     # Barra lateral de configurações (RF-17, RF-34, RF-35, Módulo I)
     with st.sidebar:
-        st.header("⚙️ Configurações da Análise")
+        st.header("Configurações da Análise")
         min_sev_str = st.selectbox(
             "Severidade mínima (RF-34)",
             options=["low", "medium", "high", "critical"],
@@ -417,19 +618,28 @@ def main() -> None:
     scanner = CodeGuardScanner(rules=all_rules, config=config)
 
     tab_scan, tab_catalog, tab_about = st.tabs(
-        ["🔍 Analisar Código", f"📚 Catálogo de Regras ({len(all_rules)})", "ℹ️ Limitações e Arquitetura"]
+        ["Analisar Código", f"Catálogo de Regras ({len(all_rules)})", "Limitações e Arquitetura"]
     )
 
     with tab_scan:
-        input_mode = st.radio(
-            "Como deseja enviar o código?",
-            options=[
-                "Upload de Arquivo(s) ou Projeto (.zip)",
-                "Colar Trecho de Código",
-                "Carregar Exemplo de Demonstração (1 clique)",
-            ],
-            horizontal=True,
-        )
+        st.write("Como deseja enviar o código?")
+        if "input_mode" not in st.session_state:
+            st.session_state["input_mode"] = MODE_UPLOAD
+        with st.container(key="mode_selector"):
+            mode_cols = st.columns(3)
+            for col, (mode_key, mode) in zip(
+                mode_cols,
+                (("upload", MODE_UPLOAD), ("paste", MODE_PASTE), ("demo", MODE_DEMO)),
+            ):
+                col.button(
+                    mode,
+                    key=f"mode_btn_{mode_key}",
+                    type="primary" if st.session_state["input_mode"] == mode else "secondary",
+                    width="stretch",
+                    on_click=_set_input_mode,
+                    args=(mode,),
+                )
+        input_mode = st.session_state["input_mode"]
 
         if input_mode == "Upload de Arquivo(s) ou Projeto (.zip)":
             uploaded = st.file_uploader(
@@ -437,7 +647,7 @@ def main() -> None:
                 "manifestos (requirements.txt, package.json) ou um pacote .zip (máx. 1 MB por arquivo)",
                 accept_multiple_files=True,
             )
-            if st.button("🔎 Analisar Arquivos", type="primary", disabled=not uploaded):
+            if st.button("Analisar Arquivos", type="primary", disabled=not uploaded):
                 payload = [(uf.name, uf.getvalue()) for uf in uploaded]
                 supported, ignored = classify_uploads([name for name, _ in payload])
                 st.session_state["last_result"] = scanner.scan_uploaded_files(payload)
@@ -455,7 +665,7 @@ def main() -> None:
                 height=240,
                 placeholder='Ex.: API_KEY = "sk-1234567890abcdef"',
             )
-            if st.button("🔎 Analisar Trecho", type="primary"):
+            if st.button("Analisar Trecho", type="primary"):
                 if not snippet_text.strip():
                     st.warning("Cole um trecho de código antes de analisar.")
                 else:
@@ -470,7 +680,7 @@ def main() -> None:
             sample_name = st.selectbox("Escolha um exemplo pronto (RF-06):", list(DEMO_SAMPLES.keys()))
             sample_lang, sample_code = DEMO_SAMPLES[sample_name]
             st.code(sample_code, language=sample_lang)
-            if st.button("🚀 Carregar e Analisar Exemplo", type="primary"):
+            if st.button("Carregar e Analisar Exemplo", type="primary"):
                 ext = ".py" if sample_lang == "python" else ".js"
                 st.session_state["last_result"] = scanner.scan_snippet(
                     sample_code,
