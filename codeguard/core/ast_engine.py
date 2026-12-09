@@ -2716,11 +2716,154 @@ def _check_insecure_jwt(
         scan_stmts(tree.body, {}, set())
     return hits
 
+_DEBUG_WEB_CTORS = {"Flask", "Quart", "FastAPI", "Starlette", "Sanic"}
+_DEBUG_DEFAULT_APPS = {"app", "application", "server", "api", "web"}
+_DEBUG_RUN_METHODS = {"run", "run_server"}
+
+
+def _is_truthy_debug_value(node: Optional[ast.AST], true_vars: set[str]) -> bool:
+    if node is None:
+        return False
+    if _is_true_constant(node):
+        return True
+    return isinstance(node, ast.Name) and node.id in true_vars
+
+
+def _check_debug_mode(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-008: Modo debug habilitado diretamente no código em frameworks web Python."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+    imports = _import_map(tree)
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    def handle_target_assign(
+        target: ast.AST,
+        value: Optional[ast.AST],
+        owner_node: ast.AST,
+        true_vars: set[str],
+        web_apps: set[str],
+    ) -> None:
+        if isinstance(target, ast.Name):
+            if _is_true_constant(value):
+                true_vars.add(target.id)
+            else:
+                true_vars.discard(target.id)
+            if isinstance(value, ast.Call):
+                ctor_name = _resolved_name(value.func, imports).rpartition(".")[2]
+                if ctor_name in _DEBUG_WEB_CTORS:
+                    web_apps.add(target.id)
+            if target.id == "DEBUG" and _is_truthy_debug_value(value, true_vars):
+                add_hit(owner_node)
+        elif isinstance(target, ast.Attribute):
+            if target.attr == "DEBUG" and _is_truthy_debug_value(value, true_vars):
+                add_hit(owner_node)
+            elif (
+                target.attr == "debug"
+                and isinstance(target.value, ast.Name)
+                and target.value.id in web_apps
+                and _is_truthy_debug_value(value, true_vars)
+            ):
+                add_hit(owner_node)
+        elif isinstance(target, ast.Subscript):
+            key_str = _const_str(target.slice, doc_ids)
+            if key_str == "DEBUG" and _is_truthy_debug_value(value, true_vars):
+                add_hit(owner_node)
+
+    def scan_stmts(
+        stmts: list[ast.stmt],
+        true_vars: set[str],
+        web_apps: set[str],
+    ) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                scan_stmts(stmt.body, set(true_vars), set(web_apps))
+                continue
+
+            child_blocks = _iter_child_blocks(stmt)
+            if child_blocks:
+                for block in child_blocks:
+                    scan_stmts(block, true_vars, web_apps)
+                continue
+
+            for sub in _iter_scope_nodes(stmt):
+                if isinstance(sub, ast.Assign):
+                    for raw_target in sub.targets:
+                        for sub_target, sub_val in _iter_assign_pairs(raw_target, sub.value):
+                            handle_target_assign(sub_target, sub_val, sub, true_vars, web_apps)
+
+                elif isinstance(sub, ast.AnnAssign):
+                    handle_target_assign(sub.target, sub.value, sub, true_vars, web_apps)
+
+                elif isinstance(sub, ast.Call):
+                    resolved = _resolved_name(sub.func, imports)
+                    ctor_tail = resolved.rpartition(".")[2] or resolved
+
+                    if ctor_tail in _DEBUG_WEB_CTORS or resolved == "uvicorn.run":
+                        if any(
+                            kw.arg == "debug" and _is_truthy_debug_value(kw.value, true_vars)
+                            for kw in sub.keywords
+                        ):
+                            add_hit(sub)
+                        continue
+
+                    if resolved in ("werkzeug.serving.run_simple", "run_simple"):
+                        if any(
+                            kw.arg in ("use_debugger", "use_evalex")
+                            and _is_truthy_debug_value(kw.value, true_vars)
+                            for kw in sub.keywords
+                        ):
+                            add_hit(sub)
+                        continue
+
+                    if isinstance(sub.func, ast.Attribute):
+                        if (
+                            sub.func.attr in _DEBUG_RUN_METHODS
+                            and isinstance(sub.func.value, ast.Name)
+                            and sub.func.value.id in web_apps
+                        ):
+                            if any(
+                                kw.arg in ("debug", "use_debugger", "use_evalex")
+                                and _is_truthy_debug_value(kw.value, true_vars)
+                                for kw in sub.keywords
+                            ):
+                                add_hit(sub)
+                        elif (
+                            sub.func.attr in ("update", "from_mapping")
+                            and _dotted_name(sub.func.value).endswith("config")
+                        ):
+                            bad = any(
+                                kw.arg == "DEBUG" and _is_truthy_debug_value(kw.value, true_vars)
+                                for kw in sub.keywords
+                            )
+                            for arg in sub.args:
+                                if isinstance(arg, ast.Dict):
+                                    for k_node, v_node in zip(arg.keys, arg.values):
+                                        if (
+                                            _const_str(k_node, doc_ids) == "DEBUG"
+                                            and _is_truthy_debug_value(v_node, true_vars)
+                                        ):
+                                            bad = True
+                            if bad:
+                                add_hit(sub)
+
+    if isinstance(tree, ast.Module):
+        scan_stmts(tree.body, set(), set(_DEBUG_DEFAULT_APPS))
+    return hits
+
 AST_CHECK_REGISTRY: dict[
     str, Callable[[ast.AST, list[str]], list[tuple[int, int, Optional[str]]]]
 ] = { 
     "insecure_random": _check_insecure_random,
     "insecure_jwt": _check_insecure_jwt,
+    "debug_mode": _check_debug_mode,
     "hardcoded_secret": _check_hardcoded_secret,
     "plaintext_password": _check_plaintext_password,
     "weak_hash": _check_weak_hash,
