@@ -28,7 +28,28 @@ REQUIRED_FIELDS = (
     "engine",
     "description",
     "recommendation",
+    "good_example",
 )
+
+_RULE_ID_RE = re.compile(r"^CG-\d{3}$")
+_CWE_RE = re.compile(r"^CWE-\d+$")
+_OWASP_CATEGORY_RE = re.compile(r"^A(0[1-9]|10):2021 - .+")
+
+
+def has_nested_quantifier(pattern: str) -> bool:
+    r"""Heurística anti-ReDoS: grupo repetido cujo conteúdo TERMINA em quantificador (``+``/``*``).
+
+    Pega ``(a+)+``, ``(\w+\s*)*`` e ``(?:\s*\w+)*``: cada volta do grupo pode ser fatiada de várias
+    formas, o que gera backtracking exponencial. Ignora grupos com alternância (``|``) e grupos cuja
+    volta termina em delimitador literal, como ``(?:[\w$]*\.)*`` (linear): ambos existem no catálogo.
+    É só a primeira barreira; o smoke test de tests/test_rules.py cobre o restante.
+    """
+    simplified = re.sub(r"\\.", "E", pattern)  # escapes (\d, \., \() viram um átomo neutro
+    simplified = re.sub(r"\[\^?\]?[^\]]*\]", "C", simplified)  # classes de caracteres viram um átomo
+    return bool(re.search(r"\([^()|]*[+*]\??\)\s*(?:[+*]|\{\d+,\d*\})", simplified))
+
+
+_ALLOWED_LANGUAGES = {"python", "javascript", "config"}
 
 
 def _unquote_yaml_scalar(raw: str) -> Any:
@@ -164,19 +185,49 @@ def parse_yaml_text(content: str, source_file: Optional[str] = None) -> dict[str
 def validate_rule_dict(data: dict[str, Any], source_file: Optional[str] = None) -> Rule:
     """Valida todos os metadados obrigatórios de uma regra (RF-13, RF-14) e retorna uma instância Rule."""
     loc = f" ({source_file})" if source_file else ""
+    raw_id = str(data.get("id", "<sem-id>")).strip() or "<sem-id>"
+
     for req in REQUIRED_FIELDS:
-        if req not in data or data[req] in (None, "", []):
-            raise ValueError(f"Campo obrigatório '{req}' ausente ou vazio na regra{loc}.")
+        val = data.get(req)
+        if val is None or val == [] or (isinstance(val, str) and not val.strip()):
+            raise ValueError(f"Campo obrigatório '{req}' ausente ou vazio na regra '{raw_id}'{loc}.")
+
+    rule_id = str(data["id"]).strip()
+    if not _RULE_ID_RE.match(rule_id):
+        raise ValueError(
+            f"ID inválido '{rule_id}' na regra '{rule_id}'{loc}. Use o formato 'CG-NNN' (ex.: CG-001)."
+        )
+
+    cwe = str(data["cwe"]).strip()
+    if not _CWE_RE.match(cwe):
+        raise ValueError(
+            f"CWE inválido '{cwe}' na regra '{rule_id}'{loc}. Use o formato 'CWE-NNN' (ex.: CWE-79)."
+        )
+
+    category = str(data["category"]).strip()
+    if not _OWASP_CATEGORY_RE.match(category):
+        raise ValueError(
+            f"Categoria '{category}' inválida na regra '{rule_id}'{loc}. "
+            "Use o padrão OWASP Top 10 2021 ('A01:2021 - ...' até 'A10:2021 - ...')."
+        )
 
     languages = data["languages"]
     if isinstance(languages, str):
         languages = [languages]
-    if not isinstance(languages, list) or not all(isinstance(x, str) and x.strip() for x in languages):
-        raise ValueError(f"Campo 'languages' deve ser uma lista não vazia de linguagens{loc}.")
+    if not isinstance(languages, list) or not languages or not all(isinstance(x, str) and x.strip() for x in languages):
+        raise ValueError(f"Campo 'languages' deve ser uma lista não vazia de linguagens na regra '{rule_id}'{loc}.")
+
+    norm_languages = [lang.strip().lower() for lang in languages]
+    invalid_langs = sorted(set(norm_languages) - _ALLOWED_LANGUAGES)
+    if invalid_langs:
+        raise ValueError(
+            f"Linguagens não suportadas {invalid_langs} na regra '{rule_id}'{loc}. "
+            f"Permitidas: {sorted(_ALLOWED_LANGUAGES)}."
+        )
 
     engine = str(data["engine"]).strip().lower()
     if engine not in ("regex", "ast", "hybrid"):
-        raise ValueError(f"Motor '{engine}' inválido na regra '{data['id']}'{loc}. Use regex, ast ou hybrid.")
+        raise ValueError(f"Motor '{engine}' inválido na regra '{rule_id}'{loc}. Use regex, ast ou hybrid.")
 
     severity = Severity.from_str(str(data["severity"]))
 
@@ -190,51 +241,56 @@ def validate_rule_dict(data: dict[str, Any], source_file: Optional[str] = None) 
     ast_check = str(data["ast_check"]).strip() if data.get("ast_check") else None
 
     if engine == "regex" and not pattern and not patterns:
-        raise ValueError(f"Regra regex '{data['id']}'{loc} exige 'pattern' ou 'patterns'.")
+        raise ValueError(f"Regra regex '{rule_id}'{loc} exige 'pattern' ou 'patterns'.")
     if ast_check:
         from codeguard.core.ast_engine import AST_CHECK_REGISTRY  # import tardio: evita ciclo no carregamento
 
         if ast_check not in AST_CHECK_REGISTRY:
             raise ValueError(
-                f"ast_check '{ast_check}' desconhecido na regra '{data['id']}'{loc}. "
+                f"ast_check '{ast_check}' desconhecido na regra '{rule_id}'{loc}. "
                 f"Disponíveis: {', '.join(sorted(AST_CHECK_REGISTRY))}."
             )
 
     if engine == "ast" and not ast_check:
-        raise ValueError(f"Regra AST '{data['id']}'{loc} exige o campo 'ast_check'.")
+        raise ValueError(f"Regra AST '{rule_id}'{loc} exige o campo 'ast_check'.")
     if engine == "hybrid" and (not ast_check or (not pattern and not patterns)):
-        raise ValueError(f"Regra híbrida '{data['id']}'{loc} exige 'ast_check' e ao menos um padrão regex.")
+        raise ValueError(f"Regra híbrida '{rule_id}'{loc} exige 'ast_check' e ao menos um padrão regex.")
+
     # Compila previamente as expressões regulares para detectar erro de sintaxe no carregamento
     for regex_str in ([pattern] if pattern else []) + patterns:
         try:
             re.compile(regex_str)
         except re.error as exc:
-            raise ValueError(f"Expressão regular inválida na regra '{data['id']}'{loc}: {exc}") from exc
+            raise ValueError(f"Expressão regular inválida na regra '{rule_id}'{loc}: {exc}") from exc
+        if has_nested_quantifier(regex_str):
+            raise ValueError(
+                f"Expressão regular potencialmente catastrófica (quantificador aninhado) "
+                f"na regra '{rule_id}'{loc}: {regex_str!r}. Reescreva sem repetir um grupo que já contém + ou *."
+            )
 
-    raw_refs = data.get("references") or []
+    raw_refs = data.get("references")
     if isinstance(raw_refs, str):
         raw_refs = [raw_refs]
-    references = [str(r).strip() for r in raw_refs if str(r).strip()]
-    if not references and data.get("cwe"):
-        cwe_num = re.sub(r"[^0-9]", "", str(data["cwe"]))
-        if cwe_num:
-            references.append(f"https://cwe.mitre.org/data/definitions/{cwe_num}.html")
-        references.append("https://owasp.org/Top10/")
+    references = [str(r).strip() for r in raw_refs if isinstance(r, str) and r.strip()] if isinstance(raw_refs, list) else []
+    if not any(ref.startswith(("http://", "https://")) for ref in references):
+        raise ValueError(
+            f"Campo 'references' na regra '{rule_id}'{loc} deve conter ao menos uma URL http(s)."
+        )
 
     enabled = bool(data.get("enabled", True))
 
     return Rule(
-        id=str(data["id"]).strip(),
+        id=rule_id,
         name=str(data["name"]).strip(),
-        languages=[lang.strip().lower() for lang in languages],
+        languages=norm_languages,
         severity=severity,
-        category=str(data["category"]).strip(),
-        cwe=str(data["cwe"]).strip(),
+        category=category,
+        cwe=cwe,
         engine=engine,
         description=str(data["description"]).strip(),
         recommendation=str(data["recommendation"]).strip(),
         bad_example=str(data.get("bad_example", "")).strip(),
-        good_example=str(data.get("good_example", "")).strip(),
+        good_example=str(data["good_example"]).strip(),
         pattern=pattern,
         patterns=patterns,
         ast_check=ast_check,

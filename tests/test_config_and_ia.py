@@ -82,14 +82,23 @@ class TestRuleLoaderValidation(unittest.TestCase):
         from codeguard.core.rule_loader import validate_rule_dict
 
         data = {
-            "id": "CG-999", "name": "x", "languages": ["python"], "severity": "low", "category": "c",
-            "cwe": "CWE-1", "engine": "ast", "ast_check": "nao_existe", "description": "d", "recommendation": "r",
+            "id": "CG-999",
+            "name": "x",
+            "languages": ["python"],
+            "severity": "low",
+            "category": "A03:2021 - Injection",
+            "cwe": "CWE-1",
+            "engine": "ast",
+            "ast_check": "nao_existe",
+            "description": "d",
+            "recommendation": "r",
+            "good_example": "ok()",
+            "references": ["https://cwe.mitre.org/data/definitions/1.html"],
         }
         with self.assertRaises(ValueError):
             validate_rule_dict(data)
         data["ast_check"] = "sql_injection"
         self.assertEqual(validate_rule_dict(data).ast_check, "sql_injection")
-
 
 if __name__ == "__main__":
     unittest.main()
