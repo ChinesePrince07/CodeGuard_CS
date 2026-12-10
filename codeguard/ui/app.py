@@ -175,6 +175,14 @@ def snippet_virtual_name(lang_choice, text, detector=detect_language):
     detected = detector(None, text)
     return {"python": "trecho.py", "javascript": "trecho.js"}.get(detected, "trecho_colado")
 
+def empty_state_kind(result, upload_info):
+    """Decide a mensagem de estado vazio: 'no_supported', 'failed' ou 'clean'."""
+    if upload_info is not None and upload_info["supported"] == 0:
+        return "no_supported"
+    if result.errors:
+        return "failed"
+    return "clean"
+
 def _render_highlighted_code(finding: Finding) -> str:
     """Monta visualização do trecho com contexto e destaque claro na linha do achado."""
     block_lines: list[str] = []
@@ -257,8 +265,14 @@ def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: 
 
     # Estado vazio transparente
     if not result.findings:
-        if upload_info is not None and upload_info["supported"] == 0:
+        state = empty_state_kind(result, upload_info)
+        if state == "no_supported":
             st.warning("Nenhum arquivo suportado foi analisado, então não há resultado para mostrar.")
+        elif state == "failed":
+            st.warning(
+                "A análise não foi concluída em todos os arquivos (veja os avisos acima), "
+                "então não dá para afirmar que o código está livre de padrões inseguros."
+            )
         else:
             st.success(
                 "Nenhum padrão inseguro conhecido pelas regras ativas foi identificado nos arquivos analisados."
