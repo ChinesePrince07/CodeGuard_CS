@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 from codeguard import __version__
 from codeguard.core.models import ScanResult
+from codeguard.report.redaction import redact_result
 
 try:
     import jinja2  # type: ignore[import-untyped]
@@ -25,7 +26,7 @@ TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
 def export_json(result: ScanResult, indent: int = 2) -> str:
     """Exporta resultado completo estruturado em JSON (RF-28)."""
-    payload = result.to_dict()
+    payload = redact_result(result).to_dict()
     payload["generated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     payload["tool"] = {"name": "CodeGuard", "version": __version__}
     return json.dumps(payload, ensure_ascii=False, indent=indent)
@@ -33,7 +34,7 @@ def export_json(result: ScanResult, indent: int = 2) -> str:
 
 def export_html(result: ScanResult) -> str:
     """Exporta relatório HTML autocontido e legível para leitura humana (RF-29)."""
-    data = result.to_dict()
+    data = redact_result(result).to_dict()
     generated_at = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
 
     if HAS_JINJA2 and jinja2 is not None:
@@ -181,6 +182,7 @@ def _fallback_render_html(data: dict[str, Any], generated_at: str) -> str:
 
 def export_markdown(result: ScanResult) -> str:
     """Exporta relatório legível em Markdown."""
+    result = redact_result(result)
     data = result.to_dict()
     s = data["summary"]
     lines = [
@@ -227,6 +229,7 @@ def _md_code(text: str) -> str:
 
 def export_sarif(result: ScanResult) -> str:
     """Exportação extra no formato OASIS SARIF 2.1.0 (Seção 2.3)."""
+    result = redact_result(result)
     sarif_level_map = {
         "critical": "error",
         "high": "error",
