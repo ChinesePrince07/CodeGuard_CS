@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import io
+import lzma
 import os
 import re
 import time
@@ -356,7 +357,8 @@ class CodeGuardScanner:
         """Inspeciona arquivo .zip em memória com defesas contra ZipSlip e ZipBomb (RF-03, RF-05, RNF-04)."""
         try:
             zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
-        except zipfile.BadZipFile:
+        except (zipfile.BadZipFile, ValueError, NotImplementedError):
+            # .zip truncado ou adulterado pode falhar com outras exceções além de BadZipFile (RF-11).
             result.errors.append(
                 ScanError(
                     file_path=archive_name,
@@ -420,7 +422,16 @@ class CodeGuardScanner:
                 try:
                     with zf.open(info) as fh:
                         data = fh.read(max_file + 1)
-                except (RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error, OSError) as exc:
+                except (
+                    RuntimeError,
+                    ValueError,
+                    EOFError,
+                    OSError,
+                    NotImplementedError,
+                    zipfile.BadZipFile,
+                    zlib.error,
+                    lzma.LZMAError,
+                ) as exc:
                     result.errors.append(
                         ScanError(
                             file_path=f"{archive_name}:{entry_path}",

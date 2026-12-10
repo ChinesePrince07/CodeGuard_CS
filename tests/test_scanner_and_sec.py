@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import lzma
 import tempfile
 import unittest
 import zipfile
@@ -554,6 +555,37 @@ class TestBenchmarkAndSampleProjects(unittest.TestCase):
             ruim.write_bytes(b"lixo")
             self.assertEqual(cli_main(["scan", str(ruim)]), 2)
             self.assertEqual(cli_main(["scan", str(ruim), "--fail-on-findings"]), 2)
+
+    def test_truncated_zip_does_not_abort_other_files(self) -> None:
+        """.zip sem os primeiros bytes vira ScanError; os demais arquivos seguem analisados (RF-11)."""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("a.py", "eval(x)\n")
+        cut = buf.getvalue()[10:]
+
+        res = CodeGuardScanner().scan_uploaded_files([("ruim.zip", cut), ("ok.py", b"eval(y)\n")])
+        self.assertEqual(res.scanned_files, ["ok.py"])
+        self.assertTrue(res.findings)
+        self.assertEqual([e.error_type for e in res.errors], ["ZipEntryError"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ruim = Path(tmpdir) / "ruim.zip"
+            ruim.write_bytes(cut)
+            self.assertEqual(cli_main(["scan", str(ruim), "--fail-on-findings"]), 2)
+
+    def test_zip_open_and_read_failures_become_scan_errors(self) -> None:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("a.py", "eval(x)\n")
+        data = buf.getvalue()
+
+        cases = [("zipfile.ZipFile._RealGetContents", exc) for exc in (ValueError, NotImplementedError)]
+        cases += [("zipfile.ZipFile.open", exc) for exc in (ValueError, EOFError, lzma.LZMAError)]
+        for target, exc in cases:
+            with self.subTest(target=target, exc=exc.__name__), mock.patch(target, side_effect=exc("x")):
+                res = CodeGuardScanner().scan_uploaded_files([("t.zip", data), ("ok.py", b"eval(y)\n")])
+                self.assertEqual(res.scanned_files, ["ok.py"])
+                self.assertEqual(len(res.errors), 1)
 
     def test_benchmark_min_precision_quality_gate(self) -> None:
         """--min-precision acima da precisao atual (1.0) deve fazer o benchmark retornar 1."""
