@@ -29,14 +29,14 @@ _SECRET_NAME = (
 
 # NOME = "valor", NOME: "valor" ou "nome": "valor" (Python, JS, JSON e YAML com aspas)
 _ASSIGNMENT_RE = re.compile(
-    "(?P<head>[\\w.\\-]*" + _SECRET_NAME + "[\\w.\\-]*" + _OPTIONAL_QUOTE + "\\s*[:=]\\s*)"
+    "(?P<head>" + _SECRET_NAME + "[\\w.\\-]{0,64}" + _OPTIONAL_QUOTE + "\\s*[:=]\\s*)"
     "(?P<quote>" + _QUOTE + ")(?P<value>[^\"'`\\n]+)(?P=quote)",
     re.IGNORECASE,
 )
 
 # esquema://usuario:senha@host
 _URL_CREDENTIAL_RE = re.compile(
-    "(?P<head>\\b[a-z][a-z0-9+.\\-]*://[^\\s:/@\"']+:)(?P<value>[^\\s@/\"']+)(?P<tail>@)",
+    "(?P<head>\\b[a-z][a-z0-9+.\\-]{0,30}://[^\\s:/@\"']+:)(?P<value>[^\\s@/\"']+)(?P<tail>@)",
     re.IGNORECASE,
 )
 
@@ -46,7 +46,7 @@ _TOKEN_PATTERNS = (
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),  # tokens do GitHub
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),  # access key id da AWS
     re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}"),  # tokens do Slack
-    re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"),  # JWT
+    re.compile(r"(?<![\w\-])eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"),  # JWT
 )
 
 # Marcadores de posição não são segredos: {senha}, ${senha}, %s, ?, :senha, <senha>

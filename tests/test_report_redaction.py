@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import unittest
 
 from codeguard.core.models import ScanConfig, ScanResult
@@ -59,6 +60,13 @@ class TestMaskSecrets(unittest.TestCase):
     def test_is_idempotent(self) -> None:
         once = mask_secrets(f'API_KEY = "{SECRET}"')
         self.assertEqual(mask_secrets(once), once)
+
+    def test_long_lines_do_not_hang(self) -> None:
+        for piece in ("a_", "a.", "-eyJabcdefgh", "token=", "password "):
+            with self.subTest(trecho=piece):
+                start = time.perf_counter()
+                mask_secrets(piece * (50_000 // len(piece)))
+                self.assertLess(time.perf_counter() - start, 1)
 
 
 class TestExportedReportsDoNotLeakSecrets(unittest.TestCase):
