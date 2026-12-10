@@ -4,8 +4,13 @@ e nome do trecho colado (RF-02, RF-04)."""
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 
-from codeguard.ui.app import classify_uploads, snippet_virtual_name
+from codeguard.ui.app import (
+    classify_uploads,
+    empty_state_kind,
+    snippet_virtual_name,
+)
 
 
 def fake_detector(name, content=None):
@@ -47,7 +52,6 @@ class TestClassifyUploads(unittest.TestCase):
         supported, ignored = classify_uploads(["app.py", "imagem.png"])
         self.assertEqual((supported, ignored), (["app.py"], ["imagem.png"]))
 
-
 class TestSnippetVirtualName(unittest.TestCase):
     def test_explicit_language_choices(self) -> None:
         self.assertEqual(snippet_virtual_name("python", "x"), "trecho.py")
@@ -60,6 +64,21 @@ class TestSnippetVirtualName(unittest.TestCase):
 
     def test_auto_falls_back_when_language_unknown(self) -> None:
         self.assertEqual(snippet_virtual_name("auto", "???", detector=fake_detector), "trecho_colado")
+
+
+class EmptyStateKindTests(unittest.TestCase):
+    def test_clean_when_no_errors(self) -> None:
+        result = SimpleNamespace(errors=[])
+        self.assertEqual(empty_state_kind(result, None), "clean")
+
+    def test_failed_when_there_are_errors(self) -> None:
+        result = SimpleNamespace(errors=[object()])
+        self.assertEqual(empty_state_kind(result, None), "failed")
+
+    def test_no_supported_files_has_priority(self) -> None:
+        result = SimpleNamespace(errors=[object()])
+        info = {"supported": 0, "ignored": ["notas.txt"]}
+        self.assertEqual(empty_state_kind(result, info), "no_supported")
 
 
 if __name__ == "__main__":
