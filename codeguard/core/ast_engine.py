@@ -562,27 +562,150 @@ def _check_unvalidated_input(tree: ast.AST, lines: list[str]) -> list[tuple[int,
     return hits
 
 
-def _check_exposed_exceptions(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
-    """CG-018: Detecta blocos except que retornam stack trace ou mensagem bruta da exceção na resposta HTTP."""
-    hits: list[tuple[int, int, Optional[str]]] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.ExceptHandler):
+_TRACEBACK_FORMAT_FUNCS = {
+    "traceback.format_exc",
+    "traceback.format_exception",
+    "traceback.format_exception_only",
+    "traceback.format_tb",
+    "traceback.format_stack",
+    "format_exc",
+    "format_exception",
+}
+_HTTP_EXCEPTION_CLASSES = {"HTTPException", "APIException"}
+_HTTP_ABORT_FUNCS = {"abort", "flask.abort", "werkzeug.exceptions.abort"}
+_SAFE_EXC_ATTRS = {"code", "status_code"}
+
+
+def _expr_exposes_exception(
+    expr: Optional[ast.AST],
+    exc_var: Optional[str],
+    tainted_vars: set[str],
+    imports: dict[str, str],
+) -> bool:
+    """True se a expressão referencia traceback.*, a variável da exceção ou variável derivada."""
+    if expr is None:
+        return False
+    stack: list[ast.AST] = [expr]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, ast.Constant):
             continue
-        exc_var = node.name  # ex.: 'e' em 'except Exception as e:'
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Return) and sub.value is not None:
-                ret_src = _decorator_to_str(sub.value)
-                has_traceback = "traceback.format_exc" in ret_src or "format_exception" in ret_src
-                has_raw_exc = bool(
-                    exc_var
-                    and (
-                        f"str({exc_var})" in ret_src
-                        or f"repr({exc_var})" in ret_src
-                        or f"{{{exc_var}}}" in ret_src
-                    )
-                )
-                if has_traceback or has_raw_exc:
-                    hits.append((sub.lineno, sub.col_offset + 1, None))
+        if isinstance(cur, ast.Call):
+            if _resolved_name(cur.func, imports) in _TRACEBACK_FORMAT_FUNCS:
+                return True
+        if isinstance(cur, ast.Attribute):
+            if (
+                exc_var
+                and isinstance(cur.value, ast.Name)
+                and cur.value.id == exc_var
+                and cur.attr in _SAFE_EXC_ATTRS
+            ):
+                continue
+        if isinstance(cur, ast.Name):
+            if cur.id in tainted_vars or (exc_var and cur.id == exc_var):
+                return True
+        stack.extend(ast.iter_child_nodes(cur))
+    return False
+
+
+_ERROR_HANDLER_DECORATORS = {"errorhandler", "exception_handler", "app_errorhandler"}
+
+
+def _error_handler_exc_param(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> Optional[str]:
+    """Retorna o nome do parâmetro de exceção se a função for decorada como error handler HTTP."""
+    is_handler = False
+    for dec in func_node.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        dec_name = target.attr if isinstance(target, ast.Attribute) else (
+            target.id if isinstance(target, ast.Name) else ""
+        )
+        if dec_name in _ERROR_HANDLER_DECORATORS:
+            is_handler = True
+            break
+    if not is_handler or not func_node.args.args:
+        return None
+    # Flask @errorhandler(e): 1 param; FastAPI @exception_handler(request, exc): último param
+    return func_node.args.args[-1].arg
+
+
+def _check_exposed_exceptions(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-018: Detecta blocos except e error handlers expondo stack trace ou exceção ao cliente."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    imports = _import_map(tree)
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    def scan_exc_block(stmts: list[ast.stmt], exc_var: Optional[str]) -> None:
+        tainted_vars: set[str] = set()
+
+        def walk_stmts(block: list[ast.stmt]) -> None:
+            for stmt in block:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+
+                if isinstance(stmt, ast.Assign):
+                    for raw_target in stmt.targets:
+                        for sub_target, sub_val in _iter_assign_pairs(raw_target, stmt.value):
+                            if isinstance(sub_target, ast.Name):
+                                if _expr_exposes_exception(
+                                    sub_val, exc_var, tainted_vars, imports
+                                ):
+                                    tainted_vars.add(sub_target.id)
+                                else:
+                                    tainted_vars.discard(sub_target.id)
+
+                elif isinstance(stmt, ast.AnnAssign):
+                    if isinstance(stmt.target, ast.Name):
+                        if _expr_exposes_exception(stmt.value, exc_var, tainted_vars, imports):
+                            tainted_vars.add(stmt.target.id)
+                        else:
+                            tainted_vars.discard(stmt.target.id)
+
+                elif isinstance(stmt, ast.Return):
+                    if _expr_exposes_exception(stmt.value, exc_var, tainted_vars, imports):
+                        add_hit(stmt)
+
+                elif isinstance(stmt, ast.Raise) and isinstance(stmt.exc, ast.Call):
+                    exc_cls = _resolved_name(stmt.exc.func, imports).rpartition(".")[2]
+                    if exc_cls in _HTTP_EXCEPTION_CLASSES and _expr_exposes_exception(
+                        stmt.exc, exc_var, tainted_vars, imports
+                    ):
+                        add_hit(stmt)
+
+                elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+                    if _resolved_name(stmt.value.func, imports) in _HTTP_ABORT_FUNCS:
+                        if _expr_exposes_exception(stmt.value, exc_var, tainted_vars, imports):
+                            add_hit(stmt.value)
+
+                elif isinstance(stmt, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+                    walk_stmts(stmt.body)
+                    walk_stmts(stmt.orelse)
+
+                elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                    walk_stmts(stmt.body)
+
+                elif isinstance(stmt, ast.Try):
+                    walk_stmts(stmt.body)
+                    walk_stmts(stmt.orelse)
+                    walk_stmts(stmt.finalbody)
+
+        walk_stmts(stmts)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler):
+            scan_exc_block(node.body, node.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            exc_param = _error_handler_exc_param(node)
+            if exc_param is not None:
+                scan_exc_block(node.body, exc_param)
+
     return hits
 
 
@@ -669,57 +792,215 @@ def _check_unvalidated_uploads(tree: ast.AST, lines: list[str]) -> list[tuple[in
     return hits
 
 
-def _cookie_kw_value(keywords: list[ast.keyword], name: str) -> Optional[bool]:
-    """Retorna True/False se o keyword for um literal booleano, None se nao presente ou nao literal."""
-    for kw in keywords:
-        if kw.arg == name:
-            if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, bool):
-                return kw.value.value
-            return None
-    return None
-
-
-_COOKIE_CONFIG_KEYS = {"SESSION_COOKIE_SECURE", "SESSION_COOKIE_HTTPONLY"}
-
+_COOKIE_CONFIG_KEYS = {
+    "SESSION_COOKIE_SECURE",
+    "SESSION_COOKIE_HTTPONLY",
+    "CSRF_COOKIE_SECURE",
+    "CSRF_COOKIE_HTTPONLY",
+    "REMEMBER_COOKIE_SECURE",
+    "REMEMBER_COOKIE_HTTPONLY",
+}
 
 def _is_true_constant(node: ast.AST) -> bool:
     return isinstance(node, ast.Constant) and node.value is True
 
 
-def _check_insecure_cookie(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
-    """CG-016: cookie sem httponly/secure (set_cookie e configuração de sessão do Flask; JS usa regex)."""
+_COOKIE_HEADER_METHODS = {"send_header", "add", "set", "set_header", "add_header"}
+
+def _is_falsy_cookie_config(node: Optional[ast.AST], false_vars: set[str]) -> bool:
+    if node is None:
+        return False
+    if isinstance(node, ast.Constant) and node.value in (False, 0, None):
+        return True
+    return isinstance(node, ast.Name) and node.id in false_vars
+
+
+def _is_truthy_cookie_flag(node: Optional[ast.AST], true_vars: set[str]) -> bool:
+    if node is None:
+        return False
+    if _is_true_constant(node):
+        return True
+    return isinstance(node, ast.Name) and node.id in true_vars
+
+
+def _static_header_text(node: Optional[ast.AST], doc_ids: set[int]) -> Optional[str]:
+    if node is None:
+        return None
+    raw = _const_str(node, doc_ids)
+    if raw is not None:
+        return raw
+    if isinstance(node, ast.JoinedStr):
+        parts = [
+            v.value
+            for v in node.values
+            if isinstance(v, ast.Constant) and isinstance(v.value, str)
+        ]
+        return "".join(parts) if parts else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _static_header_text(node.left, doc_ids)
+        right = _static_header_text(node.right, doc_ids)
+        if left is not None or right is not None:
+            return (left or "") + (right or "")
+    return None
+
+
+def _is_insecure_set_cookie_header(node: Optional[ast.AST], doc_ids: set[int]) -> bool:
+    text = _static_header_text(node, doc_ids)
+    if text is None:
+        return False
+    attrs = {seg.strip().lower() for seg in text.split(";")[1:]}
+    return "httponly" not in attrs or "secure" not in attrs
+
+
+def _check_insecure_cookie(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-016: cookie sem httponly/secure (set_cookie, config Flask/Django e Set-Cookie)."""
     hits: list[tuple[int, int, Optional[str]]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr == "set_cookie":
-                http = _cookie_kw_value(node.keywords, "httponly")
-                sec = _cookie_kw_value(node.keywords, "secure")
-                if http is not True or sec is not True:
-                    hits.append((node.lineno, node.col_offset + 1, None))
-            elif node.func.attr in ("update", "from_mapping") and _dotted_name(node.func.value).endswith("config"):
-                bad = any(kw.arg in _COOKIE_CONFIG_KEYS and not _is_true_constant(kw.value) for kw in node.keywords)
-                for arg in node.args:
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    def inspect_expr(
+        expr: Optional[ast.AST],
+        true_vars: set[str],
+        false_vars: set[str],
+    ) -> None:
+        if expr is None:
+            return
+        for sub in ast.walk(expr):
+            if isinstance(sub, ast.Dict):
+                for k_node, v_node in zip(sub.keys, sub.values):
+                    k_str = _const_str(k_node, doc_ids)
+                    if (
+                        k_str is not None
+                        and k_str.strip().lower() == "set-cookie"
+                        and _is_insecure_set_cookie_header(v_node, doc_ids)
+                    ):
+                        add_hit(sub)
+                continue
+
+            if not isinstance(sub, ast.Call) or not isinstance(sub.func, ast.Attribute):
+                continue
+
+            if sub.func.attr == "set_cookie":
+                kw_map = {kw.arg: kw.value for kw in sub.keywords if kw.arg}
+                http_ok = _is_truthy_cookie_flag(kw_map.get("httponly"), true_vars)
+                sec_ok = _is_truthy_cookie_flag(kw_map.get("secure"), true_vars)
+                if not http_ok or not sec_ok:
+                    add_hit(sub)
+            elif (
+                sub.func.attr in ("update", "from_mapping")
+                and _dotted_name(sub.func.value).endswith("config")
+            ):
+                bad = any(
+                    kw.arg in _COOKIE_CONFIG_KEYS
+                    and _is_falsy_cookie_config(kw.value, false_vars)
+                    for kw in sub.keywords
+                )
+                for arg in sub.args:
                     if isinstance(arg, ast.Dict):
                         for key, val in zip(arg.keys, arg.values):
                             if (
-                                isinstance(key, ast.Constant)
-                                and key.value in _COOKIE_CONFIG_KEYS
-                                and not _is_true_constant(val)
+                                _const_str(key, doc_ids) in _COOKIE_CONFIG_KEYS
+                                and _is_falsy_cookie_config(val, false_vars)
                             ):
                                 bad = True
                 if bad:
-                    hits.append((node.lineno, node.col_offset + 1, None))
-        elif isinstance(node, ast.Assign):
-            for target in node.targets:
-                name = ""
-                if isinstance(target, ast.Name):
-                    name = target.id
-                elif isinstance(target, ast.Attribute):
-                    name = target.attr
-                elif isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
-                    name = str(target.slice.value)
-                if name in _COOKIE_CONFIG_KEYS and not _is_true_constant(node.value):
-                    hits.append((node.lineno, node.col_offset + 1, None))
+                    add_hit(sub)
+            elif sub.func.attr in _COOKIE_HEADER_METHODS and len(sub.args) >= 2:
+                h_name = _const_str(sub.args[0], doc_ids)
+                if (
+                    h_name is not None
+                    and h_name.strip().lower() == "set-cookie"
+                    and _is_insecure_set_cookie_header(sub.args[1], doc_ids)
+                ):
+                    add_hit(sub)
+
+    def handle_assign(
+        target: ast.AST,
+        val: Optional[ast.AST],
+        owner_node: ast.AST,
+        true_vars: set[str],
+        false_vars: set[str],
+    ) -> None:
+        if isinstance(target, ast.Name):
+            if _is_true_constant(val):
+                true_vars.add(target.id)
+                false_vars.discard(target.id)
+            elif isinstance(val, ast.Constant) and val.value is False:
+                false_vars.add(target.id)
+                true_vars.discard(target.id)
+            else:
+                true_vars.discard(target.id)
+                false_vars.discard(target.id)
+            if target.id in _COOKIE_CONFIG_KEYS and _is_falsy_cookie_config(val, false_vars):
+                add_hit(owner_node)
+        elif isinstance(target, ast.Attribute):
+            if target.attr in _COOKIE_CONFIG_KEYS and _is_falsy_cookie_config(val, false_vars):
+                add_hit(owner_node)
+        elif isinstance(target, ast.Subscript):
+            key_str = _const_str(target.slice, doc_ids)
+            if key_str is None:
+                return
+            if key_str in _COOKIE_CONFIG_KEYS and _is_falsy_cookie_config(val, false_vars):
+                add_hit(owner_node)
+            elif key_str.strip().lower() == "set-cookie":
+                if _is_insecure_set_cookie_header(val, doc_ids):
+                    add_hit(owner_node)
+
+    def scan_scope(
+        stmts: list[ast.stmt],
+        inherited_true: set[str],
+        inherited_false: set[str],
+    ) -> None:
+        true_vars = set(inherited_true)
+        false_vars = set(inherited_false)
+
+        def walk_stmts(block: list[ast.stmt]) -> None:
+            for stmt in block:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    scan_scope(stmt.body, true_vars, false_vars)
+                    continue
+
+                if isinstance(stmt, ast.Assign):
+                    inspect_expr(stmt.value, true_vars, false_vars)
+                    for raw_target in stmt.targets:
+                        for sub_target, sub_val in _iter_assign_pairs(raw_target, stmt.value):
+                            handle_assign(sub_target, sub_val, stmt, true_vars, false_vars)
+                elif isinstance(stmt, ast.AnnAssign):
+                    inspect_expr(stmt.value, true_vars, false_vars)
+                    handle_assign(stmt.target, stmt.value, stmt, true_vars, false_vars)
+                elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                    for item in stmt.items:
+                        inspect_expr(item.context_expr, true_vars, false_vars)
+                    walk_stmts(stmt.body)
+                elif isinstance(stmt, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+                    inspect_expr(
+                        getattr(stmt, "test", None) or getattr(stmt, "iter", None),
+                        true_vars,
+                        false_vars,
+                    )
+                    walk_stmts(stmt.body)
+                    walk_stmts(stmt.orelse)
+                elif isinstance(stmt, ast.Try):
+                    walk_stmts(stmt.body)
+                    for handler in stmt.handlers:
+                        walk_stmts(handler.body)
+                    walk_stmts(stmt.orelse)
+                    walk_stmts(stmt.finalbody)
+                else:
+                    inspect_expr(stmt, true_vars, false_vars)
+
+        walk_stmts(stmts)
+
+    if isinstance(tree, ast.Module):
+        scan_scope(tree.body, set(), set())
     return hits
 
 
@@ -971,52 +1252,200 @@ def _check_unsafe_deserialization(tree: ast.AST, lines: list[str]) -> list[tuple
     return hits
 
 
-_SENSITIVE_SINGLE = {"password", "passwd", "senha"}
-_SENSITIVE_PAIRS = {"apikey", "secretkey", "accesstoken", "authtoken", "jwttoken"}
-_LOG_METHODS = {"debug", "info", "warning", "warn", "error", "critical", "exception", "fatal", "log"}
+_SENSITIVE_SINGLE = {"password", "passwd", "senha", "passphrase", "authorization"}
+_SENSITIVE_PAIRS = {
+    "apikey",
+    "secretkey",
+    "privatekey",
+    "clientsecret",
+    "accesstoken",
+    "authtoken",
+    "jwttoken",
+    "refreshtoken",
+    "sessiontoken",
+    "bearertoken",
+    "apitoken",
+}
+_LOG_METHODS = {
+    "debug",
+    "info",
+    "warning",
+    "warn",
+    "error",
+    "critical",
+    "exception",
+    "fatal",
+    "log",
+}
+_LOG_NON_SENSITIVE_PREFIXES = {
+    "has",
+    "is",
+    "use",
+    "require",
+    "requires",
+    "allow",
+    "enable",
+    "check",
+    "min",
+    "max",
+}
+_LOG_NON_SENSITIVE_PARTS = {"hash", "hashed", "digest", "masked", "redacted"}
+_LOG_NON_SENSITIVE_SUFFIXES = {
+    "id",
+    "ids",
+    "name",
+    "names",
+    "length",
+    "len",
+    "size",
+    "ttl",
+    "exp",
+    "expiry",
+    "timeout",
+    "count",
+    "type",
+    "header",
+    "env",
+    "var",
+    "path",
+    "file",
+    "url",
+    "uri",
+    "policy",
+    "strength",
+    "score",
+    "status",
+    "valid",
+    "expired",
+    "present",
+    "configured",
+    "hint",
+    "label",
+    "field",
+    "salt",
+}
+_SAFE_LOG_WRAPPERS = {
+    "len",
+    "bool",
+    "type",
+    "id",
+    "mask",
+    "redact",
+    "sanitize",
+    "obfuscate",
+    "anonymize",
+}
 
 
 def _is_sensitive_identifier(name: str) -> bool:
-    """True se o identificador (snake_case/camelCase) designa senha, chave de API ou token."""
-    parts = [p for p in re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower().split("_") if p]
+    """True se o identificador designa senha, chave de API, segredo ou token (sem metadados)."""
+    parts = _split_identifier_parts(name)
+    if not parts:
+        return False
+    if parts[0] in _LOG_NON_SENSITIVE_PREFIXES:
+        return False
+    if parts[-1] in _LOG_NON_SENSITIVE_SUFFIXES:
+        return False
+    if any(p in _LOG_NON_SENSITIVE_PARTS for p in parts):
+        return False
     if any(p in _SENSITIVE_SINGLE for p in parts):
         return True
-    return any(parts[i] + parts[i + 1] in _SENSITIVE_PAIRS for i in range(len(parts) - 1)) or any(
-        p in _SENSITIVE_PAIRS for p in parts
-    )
+    if any(p in _SENSITIVE_PAIRS for p in parts):
+        return True
+    return any(parts[i] + parts[i + 1] in _SENSITIVE_PAIRS for i in range(len(parts) - 1))
 
 
-def _expr_has_sensitive_identifier(node: ast.AST) -> bool:
-    """Procura identificador sensível em nós de código; texto em ast.Constant nunca conta."""
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Name) and _is_sensitive_identifier(sub.id):
-            return True
-        if isinstance(sub, ast.Attribute) and _is_sensitive_identifier(sub.attr):
-            return True
-        if isinstance(sub, ast.Subscript):
-            key = sub.slice
-            if isinstance(key, ast.Constant) and isinstance(key.value, str) and _is_sensitive_identifier(key.value):
+def _is_safe_log_wrapper(call_node: ast.Call) -> bool:
+    callee = _dotted_name(call_node.func).rpartition(".")[2].lower()
+    return callee in _SAFE_LOG_WRAPPERS or callee.startswith(("mask_", "redact_", "sanitize_"))
+
+
+def _expr_has_sensitive_identifier(node: Optional[ast.AST]) -> bool:
+    """Procura identificador sensível em nós de código; ignora literais e wrappers de redação."""
+    if node is None or isinstance(node, ast.Constant):
+        return False
+    if isinstance(node, ast.Name):
+        return _is_sensitive_identifier(node.id)
+    if isinstance(node, ast.Attribute):
+        return _is_sensitive_identifier(node.attr) or _expr_has_sensitive_identifier(node.value)
+    if isinstance(node, ast.Subscript):
+        key = node.slice
+        if isinstance(key, ast.Constant) and isinstance(key.value, str):
+            if _is_sensitive_identifier(key.value):
                 return True
-    return False
+        return _expr_has_sensitive_identifier(node.value) or _expr_has_sensitive_identifier(key)
+    if isinstance(node, ast.Dict):
+        for k_node, v_node in zip(node.keys, node.values):
+            if (
+                isinstance(k_node, ast.Constant)
+                and isinstance(k_node.value, str)
+                and _is_sensitive_identifier(k_node.value)
+                and not isinstance(v_node, ast.Constant)
+            ):
+                return True
+            if _expr_has_sensitive_identifier(v_node):
+                return True
+        return False
+    if isinstance(node, ast.Call):
+        if _is_safe_log_wrapper(node):
+            return False
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "get" and node.args:
+            first = node.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                if _is_sensitive_identifier(first.value):
+                    return True
+        return (
+            _expr_has_sensitive_identifier(node.func)
+            or any(_expr_has_sensitive_identifier(a) for a in node.args)
+            or any(_expr_has_sensitive_identifier(kw.value) for kw in node.keywords)
+        )
+    return any(_expr_has_sensitive_identifier(child) for child in ast.iter_child_nodes(node))
 
 
-def _is_log_call(func: ast.AST) -> bool:
+def _is_log_call(func: ast.AST, imports: dict[str, str]) -> bool:
     if isinstance(func, ast.Name):
         return func.id == "print"
     if isinstance(func, ast.Attribute) and func.attr in _LOG_METHODS:
+        resolved = _resolved_name(func, imports)
+        prefix = resolved.rpartition(".")[0].lower()
+        if prefix in ("logging", "structlog", "loguru.logger"):
+            return True
+        if isinstance(func.value, ast.Call):
+            factory = _resolved_name(func.value.func, imports).lower()
+            if "getlogger" in factory or "get_logger" in factory or factory.startswith("logging."):
+                return True
+            if isinstance(func.value.func, ast.Attribute):
+                chained_base = _dotted_name(func.value.func.value).rpartition(".")[2].lower()
+                if "log" in chained_base:
+                    return True
         receiver = _dotted_name(func.value).rpartition(".")[2].lower()
         return "log" in receiver
     return False
 
 
-def _check_sensitive_log(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
-    """CG-019: print/logger recebendo identificador sensível (e nunca por texto literal)."""
+def _check_sensitive_log(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-019: print/logger recebendo identificador sensível (ignora literais e metadados)."""
     hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    imports = _import_map(tree)
+
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not _is_log_call(node.func):
+        if not isinstance(node, ast.Call) or not _is_log_call(node.func, imports):
             continue
-        args: list[ast.AST] = list(node.args) + [kw.value for kw in node.keywords]
-        if any(_expr_has_sensitive_identifier(a) for a in args):
+        flagged = any(_expr_has_sensitive_identifier(a) for a in node.args)
+        if not flagged:
+            for kw in node.keywords:
+                if (
+                    kw.arg
+                    and _is_sensitive_identifier(kw.arg)
+                    and not isinstance(kw.value, ast.Constant)
+                ) or _expr_has_sensitive_identifier(kw.value):
+                    flagged = True
+                    break
+        if flagged and node.lineno not in seen_lines:
+            seen_lines.add(node.lineno)
             hits.append((node.lineno, node.col_offset + 1, None))
     return hits
 

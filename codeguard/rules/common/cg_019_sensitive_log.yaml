@@ -7,15 +7,18 @@ cwe: CWE-532
 phase: Completa
 engine: hybrid
 ast_check: sensitive_log
-# Padrões JavaScript (em Python a deteccao e feita pelo checker AST sensitive_log, que ignora texto literal).
-# Casam apenas identificador sensivel como argumento: primeiro argumento, argumento separado por virgula,
-# concatenacao com '+' ou interpolacao ${...}; prosa literal entre aspas nunca dispara.
-patterns: |
-  (?i)\bconsole\.(?:log|info|debug|warn|error)\s*\(\s*(?:[\w$]*\.)*[\w$]*(?:password|passwd|senha|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|jwt[_-]?token)\b
-  (?i)\bconsole\.(?:log|info|debug|warn|error)\s*\((?:[^"'`()]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)*?[,+]\s*(?:[\w$]*\.)*[\w$]*(?:password|passwd|senha|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|jwt[_-]?token)\b
-  (?i)\bconsole\.(?:log|info|debug|warn|error)\s*\([^;]*`[^`]*\$\{[^}]*(?:[\w$]*\.)*[\w$]*(?:password|passwd|senha|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|jwt[_-]?token)\b
-description: Gravar senhas, chaves de API ou tokens de sessão em saídas de console e arquivos de log expõe credenciais a operadores, sistemas centralizados de monitoramento e backups.
-recommendation: Mascare ou remova campos sensíveis antes de registrar eventos, logando apenas identificadores não confidenciais (como user_id ou request_id).
+patterns:
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:console|logger|log|[A-Za-z_$][A-Za-z0-9_$]*\.log(?:ger)?)\.(?:log|info|debug|warn|error|trace|fatal)\s*\(\s*(?:(?:[\w$]+\.)*(?!(?i:has|is)[A-Z_])[\w$]*(?i:password|passwd|senha|passphrase|api[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|access[_-]?token|auth[_-]?token|jwt[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token)\b|(?:[\w$]+\.)+headers(?:\.authorization\b|\[\s*["''`](?i:authorization)["''`]\s*\]))'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:console|logger|log|[A-Za-z_$][A-Za-z0-9_$]*\.log(?:ger)?)\.(?:log|info|debug|warn|error|trace|fatal)\s*\((?:[^"''`()\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*[,+{]\s*(?:(?:[\w$]+\.)*(?!(?i:has|is)[A-Z_])[\w$]*(?i:password|passwd|senha|passphrase|api[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|access[_-]?token|auth[_-]?token|jwt[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token)\b|(?:[\w$]+\.)+headers(?:\.authorization\b|\[\s*["''`](?i:authorization)["''`]\s*\]))'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:console|logger|log|[A-Za-z_$][A-Za-z0-9_$]*\.log(?:ger)?)\.(?:log|info|debug|warn|error|trace|fatal)\s*\((?:[^"''`()\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*'')*`[^`]*\$\{[^}]*\b(?:(?:[\w$]+\.)*(?!(?i:has|is)[A-Z_])[\w$]*(?i:password|passwd|senha|passphrase|api[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|access[_-]?token|auth[_-]?token|jwt[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token)\b|(?:[\w$]+\.)+headers(?:\.authorization\b|\[\s*["''`](?i:authorization)["''`]\s*\]))'
+description: >
+  Gravar senhas, chaves de API, cabeçalhos Authorization ou tokens de sessão em saídas de console
+  e arquivos de log expõe credenciais a operadores, sistemas centralizados de monitoramento e
+  backups. Em Python a detecção é estrutural via AST (ignorando prosa literal, metadados e
+  wrappers de redação); em JavaScript atua linha a linha por expressão regular.
+recommendation: >
+  Mascare ou remova campos sensíveis antes de registrar eventos, logando apenas identificadores
+  não confidenciais (como user_id ou request_id).
 bad_example: 'logger.info(f"Tentativa de login de {email} com senha {password}")'
 good_example: 'logger.info("Tentativa de login recebida para user_id=%s", user_id)'
 references:
