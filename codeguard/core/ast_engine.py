@@ -1252,52 +1252,200 @@ def _check_unsafe_deserialization(tree: ast.AST, lines: list[str]) -> list[tuple
     return hits
 
 
-_SENSITIVE_SINGLE = {"password", "passwd", "senha"}
-_SENSITIVE_PAIRS = {"apikey", "secretkey", "accesstoken", "authtoken", "jwttoken"}
-_LOG_METHODS = {"debug", "info", "warning", "warn", "error", "critical", "exception", "fatal", "log"}
+_SENSITIVE_SINGLE = {"password", "passwd", "senha", "passphrase", "authorization"}
+_SENSITIVE_PAIRS = {
+    "apikey",
+    "secretkey",
+    "privatekey",
+    "clientsecret",
+    "accesstoken",
+    "authtoken",
+    "jwttoken",
+    "refreshtoken",
+    "sessiontoken",
+    "bearertoken",
+    "apitoken",
+}
+_LOG_METHODS = {
+    "debug",
+    "info",
+    "warning",
+    "warn",
+    "error",
+    "critical",
+    "exception",
+    "fatal",
+    "log",
+}
+_LOG_NON_SENSITIVE_PREFIXES = {
+    "has",
+    "is",
+    "use",
+    "require",
+    "requires",
+    "allow",
+    "enable",
+    "check",
+    "min",
+    "max",
+}
+_LOG_NON_SENSITIVE_PARTS = {"hash", "hashed", "digest", "masked", "redacted"}
+_LOG_NON_SENSITIVE_SUFFIXES = {
+    "id",
+    "ids",
+    "name",
+    "names",
+    "length",
+    "len",
+    "size",
+    "ttl",
+    "exp",
+    "expiry",
+    "timeout",
+    "count",
+    "type",
+    "header",
+    "env",
+    "var",
+    "path",
+    "file",
+    "url",
+    "uri",
+    "policy",
+    "strength",
+    "score",
+    "status",
+    "valid",
+    "expired",
+    "present",
+    "configured",
+    "hint",
+    "label",
+    "field",
+    "salt",
+}
+_SAFE_LOG_WRAPPERS = {
+    "len",
+    "bool",
+    "type",
+    "id",
+    "mask",
+    "redact",
+    "sanitize",
+    "obfuscate",
+    "anonymize",
+}
 
 
 def _is_sensitive_identifier(name: str) -> bool:
-    """True se o identificador (snake_case/camelCase) designa senha, chave de API ou token."""
-    parts = [p for p in re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower().split("_") if p]
+    """True se o identificador designa senha, chave de API, segredo ou token (sem metadados)."""
+    parts = _split_identifier_parts(name)
+    if not parts:
+        return False
+    if parts[0] in _LOG_NON_SENSITIVE_PREFIXES:
+        return False
+    if parts[-1] in _LOG_NON_SENSITIVE_SUFFIXES:
+        return False
+    if any(p in _LOG_NON_SENSITIVE_PARTS for p in parts):
+        return False
     if any(p in _SENSITIVE_SINGLE for p in parts):
         return True
-    return any(parts[i] + parts[i + 1] in _SENSITIVE_PAIRS for i in range(len(parts) - 1)) or any(
-        p in _SENSITIVE_PAIRS for p in parts
-    )
+    if any(p in _SENSITIVE_PAIRS for p in parts):
+        return True
+    return any(parts[i] + parts[i + 1] in _SENSITIVE_PAIRS for i in range(len(parts) - 1))
 
 
-def _expr_has_sensitive_identifier(node: ast.AST) -> bool:
-    """Procura identificador sensível em nós de código; texto em ast.Constant nunca conta."""
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Name) and _is_sensitive_identifier(sub.id):
-            return True
-        if isinstance(sub, ast.Attribute) and _is_sensitive_identifier(sub.attr):
-            return True
-        if isinstance(sub, ast.Subscript):
-            key = sub.slice
-            if isinstance(key, ast.Constant) and isinstance(key.value, str) and _is_sensitive_identifier(key.value):
+def _is_safe_log_wrapper(call_node: ast.Call) -> bool:
+    callee = _dotted_name(call_node.func).rpartition(".")[2].lower()
+    return callee in _SAFE_LOG_WRAPPERS or callee.startswith(("mask_", "redact_", "sanitize_"))
+
+
+def _expr_has_sensitive_identifier(node: Optional[ast.AST]) -> bool:
+    """Procura identificador sensível em nós de código; ignora literais e wrappers de redação."""
+    if node is None or isinstance(node, ast.Constant):
+        return False
+    if isinstance(node, ast.Name):
+        return _is_sensitive_identifier(node.id)
+    if isinstance(node, ast.Attribute):
+        return _is_sensitive_identifier(node.attr) or _expr_has_sensitive_identifier(node.value)
+    if isinstance(node, ast.Subscript):
+        key = node.slice
+        if isinstance(key, ast.Constant) and isinstance(key.value, str):
+            if _is_sensitive_identifier(key.value):
                 return True
-    return False
+        return _expr_has_sensitive_identifier(node.value) or _expr_has_sensitive_identifier(key)
+    if isinstance(node, ast.Dict):
+        for k_node, v_node in zip(node.keys, node.values):
+            if (
+                isinstance(k_node, ast.Constant)
+                and isinstance(k_node.value, str)
+                and _is_sensitive_identifier(k_node.value)
+                and not isinstance(v_node, ast.Constant)
+            ):
+                return True
+            if _expr_has_sensitive_identifier(v_node):
+                return True
+        return False
+    if isinstance(node, ast.Call):
+        if _is_safe_log_wrapper(node):
+            return False
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "get" and node.args:
+            first = node.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                if _is_sensitive_identifier(first.value):
+                    return True
+        return (
+            _expr_has_sensitive_identifier(node.func)
+            or any(_expr_has_sensitive_identifier(a) for a in node.args)
+            or any(_expr_has_sensitive_identifier(kw.value) for kw in node.keywords)
+        )
+    return any(_expr_has_sensitive_identifier(child) for child in ast.iter_child_nodes(node))
 
 
-def _is_log_call(func: ast.AST) -> bool:
+def _is_log_call(func: ast.AST, imports: dict[str, str]) -> bool:
     if isinstance(func, ast.Name):
         return func.id == "print"
     if isinstance(func, ast.Attribute) and func.attr in _LOG_METHODS:
+        resolved = _resolved_name(func, imports)
+        prefix = resolved.rpartition(".")[0].lower()
+        if prefix in ("logging", "structlog", "loguru.logger"):
+            return True
+        if isinstance(func.value, ast.Call):
+            factory = _resolved_name(func.value.func, imports).lower()
+            if "getlogger" in factory or "get_logger" in factory or factory.startswith("logging."):
+                return True
+            if isinstance(func.value.func, ast.Attribute):
+                chained_base = _dotted_name(func.value.func.value).rpartition(".")[2].lower()
+                if "log" in chained_base:
+                    return True
         receiver = _dotted_name(func.value).rpartition(".")[2].lower()
         return "log" in receiver
     return False
 
 
-def _check_sensitive_log(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
-    """CG-019: print/logger recebendo identificador sensível (e nunca por texto literal)."""
+def _check_sensitive_log(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-019: print/logger recebendo identificador sensível (ignora literais e metadados)."""
     hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    imports = _import_map(tree)
+
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not _is_log_call(node.func):
+        if not isinstance(node, ast.Call) or not _is_log_call(node.func, imports):
             continue
-        args: list[ast.AST] = list(node.args) + [kw.value for kw in node.keywords]
-        if any(_expr_has_sensitive_identifier(a) for a in args):
+        flagged = any(_expr_has_sensitive_identifier(a) for a in node.args)
+        if not flagged:
+            for kw in node.keywords:
+                if (
+                    kw.arg
+                    and _is_sensitive_identifier(kw.arg)
+                    and not isinstance(kw.value, ast.Constant)
+                ) or _expr_has_sensitive_identifier(kw.value):
+                    flagged = True
+                    break
+        if flagged and node.lineno not in seen_lines:
+            seen_lines.add(node.lineno)
             hits.append((node.lineno, node.col_offset + 1, None))
     return hits
 
