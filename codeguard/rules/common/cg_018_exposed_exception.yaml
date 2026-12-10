@@ -8,13 +8,28 @@ phase: Completa
 engine: hybrid
 ast_check: exposed_exception
 patterns:
-  - '\bres\.(?:send|json)\s*\([^)]*\b(?:err|error|e)\.stack\b'
-  - '\bres\.status\s*\(\s*\d+\s*\)\.(?:send|json)\s*\([^)]*\b(?:err|error|e)\.stack\b'
-  - '\btraceback\.format_exc\s*\(\s*\)'
-description: Retornar detalhes técnicos de exceções ou stack traces ao cliente revela caminhos internos de arquivos, versões de bibliotecas e estrutura de banco de dados úteis a atacantes.
-recommendation: Registre o stack trace completo apenas nos logs internos do servidor e retorne mensagens genéricas padronizadas ao usuário final.
-bad_example: 'return jsonify({"erro": str(e), "trace": traceback.format_exc()}), 500'
-good_example: 'logger.exception("Falha interna"); return jsonify({"erro": "Erro interno no servidor"}), 500'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:res|response|reply)(?:\.(?:status|code)\s*\(\s*\d+\s*\))?\.(?:send|json|end)\s*\([^)]*\b(?:err|error|exc|e)\.(?:stack|message|toString)\b'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:res|response|reply)(?:\.(?:status|code)\s*\(\s*\d+\s*\))?\.(?:send|json|end)\s*\(\s*(?:err|error|exc)\s*\)'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\bctx\.body\s*=(?!=)[^;\n]*\b(?:err|error|exc|e)\.(?:stack|message|toString)\b'
+description: >
+  Retornar detalhes técnicos de exceções ou stack traces ao cliente revela caminhos internos
+  de arquivos, versões de bibliotecas e estrutura de banco de dados úteis a atacantes. Em Python
+  a detecção é estrutural via AST (blocos except, handlers globais de erro, HTTPException e abort);
+  em JavaScript atua linha a linha por expressão regular.
+recommendation: >
+  Registre o stack trace completo apenas nos logs internos do servidor e retorne mensagens
+  genéricas padronizadas ao usuário final.
+bad_example: |
+  try:
+      processar_pedido()
+  except Exception as e:
+      return jsonify({"erro": str(e), "trace": traceback.format_exc()}), 500
+good_example: |
+  try:
+      processar_pedido()
+  except Exception:
+      logger.exception("Falha interna ao processar pedido")
+      return jsonify({"erro": "Erro interno no servidor"}), 500
 references:
   - https://cwe.mitre.org/data/definitions/209.html
   - https://owasp.org/Top10/A05_2021-Security_Misconfiguration/
