@@ -154,6 +154,10 @@ class CodeGuardScanner:
                 return True
         return False
 
+    def _file_limit_reached(self, result: ScanResult) -> bool:
+        """Limite GLOBAL de arquivos: conta tudo que já foi analisado nesta execução (uploads, zips e pastas)."""
+        return len(result.scanned_files) >= self.config.max_files_count
+
     def _scan_single_text(
         self,
         content: str,
@@ -256,14 +260,13 @@ class CodeGuardScanner:
         result = ScanResult()
         rules = self.active_rules()
 
-        processed_count = 0
         name_counts: dict[str, int] = {}
         for filename, raw_bytes in files:
             if filename.lower().endswith(".zip"):
                 self._scan_zip_bytes(raw_bytes, filename, rules, result)
                 continue
 
-            if processed_count >= self.config.max_files_count:
+            if self._file_limit_reached(result):
                 result.skipped_files.append(
                     {"file": filename, "reason": "Limite máximo de arquivos atingido"}
                 )
@@ -299,24 +302,14 @@ class CodeGuardScanner:
             try:
                 text = raw_bytes.decode("utf-8")
             except UnicodeDecodeError:
-                try:
-                    text = raw_bytes.decode("latin-1")
-                except UnicodeDecodeError as exc:
-                    result.errors.append(
-                        ScanError(
-                            file_path=filename,
-                            error_type="EncodingError",
-                            message=f"Não foi possível decodificar o arquivo como texto: {exc}",
-                        )
-                    )
-                    continue
+                # latin-1 decodifica qualquer sequência de bytes, então não há segunda falha possível.
+                text = raw_bytes.decode("latin-1")
 
             lang = detect_language(filename=filename, content=text)
             if lang is None:
                 # Não suportado: ignora sem consumir o limite de arquivos (Item 8)
                 result.skipped_files.append({"file": filename, "reason": "Linguagem ou extensão não suportada"})
                 continue
-            processed_count += 1
             # Nomes repetidos ganham sufixo de exibição (app.py, app.py (2)); a linguagem já foi
             # detectada pelo nome original, então o sufixo não afeta a análise.
             name_counts[filename] = name_counts.get(filename, 0) + 1
@@ -345,11 +338,12 @@ class CodeGuardScanner:
             )
             return
 
+        max_file = self.config.max_file_size_bytes
+
         with zf:
             infos = [info for info in zf.infolist() if not info.is_dir()]
 
             total_uncompressed = 0
-            analyzed_count = 0
             for info in infos:
                 entry_path = info.filename
                 if _is_unsafe_archive_path(entry_path):
@@ -375,28 +369,53 @@ class CodeGuardScanner:
                     )
                     continue
 
-                # O limite conta apenas arquivos que serão realmente analisados (Item 6)
-                if analyzed_count >= self.config.max_files_count:
+                # O limite é global e conta apenas arquivos realmente analisados (Item 6)
+                if self._file_limit_reached(result):
                     result.skipped_files.append(
                         {"file": entry_path, "reason": "Limite máximo de arquivos atingido"}
                     )
                     continue
 
-                # Tamanho individual primeiro: arquivo grande não interrompe o ZIP (Item 7)
-                if info.file_size > self.config.max_file_size_bytes:
+                # Tamanho declarado no cabeçalho: descarta cedo, sem ler nada (Item 7).
+                # O cabeçalho pode ser falsificado, então a leitura abaixo também é limitada.
+                if info.file_size > max_file:
+                    result.errors.append(
+                        ScanError(
+                            file_path=entry_path,
+                            error_type="FileTooLarge",
+                            message=f"Arquivo interno excede o limite de {max_file // 1024} KB.",
+                        )
+                    )
+                    continue
+
+                # Leitura limitada: nunca descompacta mais que o limite por arquivo (anti-ZipBomb real).
+                try:
+                    with zf.open(info) as fh:
+                        data = fh.read(max_file + 1)
+                except (RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error, OSError) as exc:
+                    result.errors.append(
+                        ScanError(
+                            file_path=f"{archive_name}:{entry_path}",
+                            error_type="ZipEntryError",
+                            message=f"Não foi possível ler a entrada '{entry_path}': {exc}",
+                        )
+                    )
+                    continue
+
+                if len(data) > max_file:
                     result.errors.append(
                         ScanError(
                             file_path=entry_path,
                             error_type="FileTooLarge",
                             message=(
-                                f"Arquivo interno excede o limite de "
-                                f"{self.config.max_file_size_bytes // 1024} KB."
+                                f"Arquivo interno excede o limite de {max_file // 1024} KB "
+                                f"(tamanho real maior que o declarado no cabeçalho do .zip)."
                             ),
                         )
                     )
                     continue
 
-                total_uncompressed += info.file_size
+                total_uncompressed += len(data)
                 if total_uncompressed > self.config.max_zip_uncompressed_bytes:
                     result.errors.append(
                         ScanError(
@@ -409,18 +428,6 @@ class CodeGuardScanner:
                         )
                     )
                     break
-
-                try:
-                    data = zf.read(info.filename)
-                except (RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error, OSError) as exc:
-                    result.errors.append(
-                        ScanError(
-                            file_path=f"{archive_name}:{entry_path}",
-                            error_type="ZipEntryError",
-                            message=f"Não foi possível ler a entrada '{entry_path}': {exc}",
-                        )
-                    )
-                    continue
 
                 if b"\x00" in data[:4096]:
                     result.skipped_files.append(
@@ -435,7 +442,6 @@ class CodeGuardScanner:
 
                 lang = detect_language(filename=entry_path, content=text)
                 self._scan_single_text(text, entry_path, lang, rules, result)
-                analyzed_count += 1
 
     def scan_path(self, target_path: Path | str) -> ScanResult:
         """Analisa um arquivo individual, arquivo .zip ou diretório local via CLI/testes (RF-09, RF-31)."""

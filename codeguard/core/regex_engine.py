@@ -13,6 +13,8 @@ IGNORE_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 
+_RULE_ID_TOKEN_RE = re.compile(r"^[A-Z]+-\d+$")
+
 
 def check_suppression(comment_text: str, rule_id: str) -> Optional[str]:
     """
@@ -26,6 +28,10 @@ def check_suppression(comment_text: str, rule_id: str) -> Optional[str]:
       - # codeguard:ignore CG-001         -> ignora apenas CG-001
       - // codeguard:ignore=CG-001,CG-002 -> ignora CG-001 e CG-002
     Retorna a razão registrada caso suprimido, ou None caso contrário.
+
+    Se o marcador vier seguido de texto que não contém nenhum ID de regra válido
+    (ex.: "codeguard:ignore CG001" ou "codeguard:ignore motivo qualquer"), a diretiva é
+    considerada malformada e NÃO suprime nada: um erro de digitação nunca silencia todas as regras.
     """
     match = IGNORE_MARKER_RE.search(comment_text)
     if not match:
@@ -41,9 +47,9 @@ def check_suppression(comment_text: str, rule_id: str) -> Optional[str]:
         if tok.strip()
     ]
     # Filtra tokens que parecem IDs de regra (ex.: CG-001)
-    rule_tokens = [t for t in tokens if re.match(r"^[A-Z]+-\d+$", t)]
+    rule_tokens = [t for t in tokens if _RULE_ID_TOKEN_RE.match(t)]
     if not rule_tokens:
-        return "codeguard:ignore (todas as regras na linha)"
+        return None
 
     if rule_id.upper() in rule_tokens:
         return f"codeguard:ignore ({rule_id.upper()})"
@@ -80,9 +86,8 @@ def apply_regex_rules(
             compiled = [re.compile(p) for p in rule.all_patterns()]
             if compiled:
                 applicable_rules.append((rule, compiled))
-        elif rule.engine == "hybrid" and language == "python":
-            # Regras híbridas em Python também podem ter padrões complementares se não forem exclusivos de JS
-            pass
+        # Regras híbridas em Python não usam os padrões regex: nesse caso a detecção é feita
+        # exclusivamente pelo checker AST (ast_engine.py), e os padrões valem apenas para JavaScript.
 
     if not applicable_rules:
         return findings, ignored

@@ -180,6 +180,32 @@ def _scan_spans(code: str, language: str) -> list[Span]:
     return spans
 
 
+def _config_comment_spans(code: str) -> list[Span]:
+    """Comentários '#' de requirements.txt: no início da linha ou após espaço, fora de aspas."""
+    spans: list[Span] = []
+    pos = 0
+    for line in code.splitlines(keepends=True):
+        quote = ""
+        for k, ch in enumerate(line):
+            if ch in _LINE_BREAKS:
+                break
+            if quote:
+                if ch == quote:
+                    quote = ""
+                continue
+            if ch in "'\"":
+                quote = ch
+                continue
+            if ch == "#" and (k == 0 or line[k - 1] in " \t"):
+                end = k
+                while end < len(line) and line[end] not in _LINE_BREAKS:
+                    end += 1
+                spans.append((pos + k, pos + end))
+                break
+        pos += len(line)
+    return spans
+
+
 def mask_comments(code: str, language: str) -> tuple[str, list[str]]:
     """Mascara comentários de ``code``.
 
@@ -195,6 +221,8 @@ def mask_comments(code: str, language: str) -> tuple[str, list[str]]:
             spans = _scan_spans(code, "python")
     elif language == "javascript":
         spans = _scan_spans(code, "javascript")
+    elif language == "config":
+        spans = _config_comment_spans(code)
     else:
         spans = []
 
