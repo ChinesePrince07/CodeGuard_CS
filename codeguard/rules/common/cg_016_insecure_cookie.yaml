@@ -7,14 +7,21 @@ cwe: CWE-614
 phase: Completa
 engine: hybrid
 ast_check: insecure_cookie
-# Padrões JavaScript (em Python a deteccao e feita pelo checker AST insecure_cookie).
-# Objeto de opcoes so e avaliado quando fecha na mesma linha (multilinha nao gera falso positivo).
-patterns: |
-  \bres\.cookie\s*\(\s*['"][^'"]+['"]\s*,\s*[^,)]+\s*\)
-  \bres\.cookie\s*\((?:[^(){}]|\([^()]*\))+,\s*\{(?=[^}]*\})(?![^}]*\bhttpOnly\s*:\s*true\b)
-  \bres\.cookie\s*\((?:[^(){}]|\([^()]*\))+,\s*\{(?=[^}]*\})(?![^}]*\bsecure\s*:\s*true\b)
-description: Cookies sensíveis sem HttpOnly podem ser roubados via JavaScript em falhas XSS, e cookies sem Secure podem trafegar em texto claro por conexões HTTP não criptografadas.
-recommendation: Defina sempre Secure=True, HttpOnly=True e SameSite='Lax' ou 'Strict' ao criar cookies de sessão ou autenticação.
+patterns:
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:[A-Za-z_$][A-Za-z0-9_$]*\.(?:cookie|setCookie)|cookies\.set)\s*\(\s*["''`][^"''`]+["''`]\s*,\s*[^,){}]+\s*\)'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:[A-Za-z_$][A-Za-z0-9_$]*\.(?:cookie|setCookie)|cookies\.set)\s*\([^(){}]*(?:\([^()]*\)[^(){}]*)?,\s*\{(?=[^}]*\})(?![^}]*\bhttpOnly\s*:\s*true\b)'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:[A-Za-z_$][A-Za-z0-9_$]*\.(?:cookie|setCookie)|cookies\.set)\s*\([^(){}]*(?:\([^()]*\)[^(){}]*)?,\s*\{(?=[^}]*\})(?![^}]*\bsecure\s*:\s*true\b)'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\bcookie\s*:\s*\{[^}]*\b(?:httpOnly|secure)\s*:\s*false\b'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:setHeader|header|set|append)\s*\(\s*["''`](?i:Set-Cookie)["''`]\s*,\s*["''`](?![^"''`]*;\s*(?i:HttpOnly)(?:\s*;|\s*["''`]))[^"''`]+["''`]'
+  - '^(?:[^"''`\\]|\\.|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|`(?:\\.|[^`\\])*`)*?\b(?:setHeader|header|set|append)\s*\(\s*["''`](?i:Set-Cookie)["''`]\s*,\s*["''`](?![^"''`]*;\s*(?i:Secure)(?:\s*;|\s*["''`]))[^"''`]+["''`]'
+description: >
+  Cookies sensíveis sem HttpOnly podem ser roubados via JavaScript em falhas XSS, e cookies sem
+  Secure podem trafegar em texto claro por conexões HTTP não criptografadas. Em Python a detecção
+  é estrutural via AST (set_cookie, configurações de sessão Flask/Django e cabeçalho Set-Cookie);
+  em JavaScript atua linha a linha por expressão regular (objetos multilinhas não geram FP).
+recommendation: >
+  Defina sempre Secure=True, HttpOnly=True e SameSite='Lax' ou 'Strict' ao criar cookies de sessão
+  ou autenticação, além de manter SESSION_COOKIE_SECURE e SESSION_COOKIE_HTTPONLY ativos.
 bad_example: 'resp.set_cookie("session_id", token)'
 good_example: 'resp.set_cookie("session_id", token, httponly=True, secure=True, samesite="Lax")'
 references:

@@ -669,57 +669,215 @@ def _check_unvalidated_uploads(tree: ast.AST, lines: list[str]) -> list[tuple[in
     return hits
 
 
-def _cookie_kw_value(keywords: list[ast.keyword], name: str) -> Optional[bool]:
-    """Retorna True/False se o keyword for um literal booleano, None se nao presente ou nao literal."""
-    for kw in keywords:
-        if kw.arg == name:
-            if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, bool):
-                return kw.value.value
-            return None
-    return None
-
-
-_COOKIE_CONFIG_KEYS = {"SESSION_COOKIE_SECURE", "SESSION_COOKIE_HTTPONLY"}
-
+_COOKIE_CONFIG_KEYS = {
+    "SESSION_COOKIE_SECURE",
+    "SESSION_COOKIE_HTTPONLY",
+    "CSRF_COOKIE_SECURE",
+    "CSRF_COOKIE_HTTPONLY",
+    "REMEMBER_COOKIE_SECURE",
+    "REMEMBER_COOKIE_HTTPONLY",
+}
 
 def _is_true_constant(node: ast.AST) -> bool:
     return isinstance(node, ast.Constant) and node.value is True
 
 
-def _check_insecure_cookie(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
-    """CG-016: cookie sem httponly/secure (set_cookie e configuração de sessão do Flask; JS usa regex)."""
+_COOKIE_HEADER_METHODS = {"send_header", "add", "set", "set_header", "add_header"}
+
+def _is_falsy_cookie_config(node: Optional[ast.AST], false_vars: set[str]) -> bool:
+    if node is None:
+        return False
+    if isinstance(node, ast.Constant) and node.value in (False, 0, None):
+        return True
+    return isinstance(node, ast.Name) and node.id in false_vars
+
+
+def _is_truthy_cookie_flag(node: Optional[ast.AST], true_vars: set[str]) -> bool:
+    if node is None:
+        return False
+    if _is_true_constant(node):
+        return True
+    return isinstance(node, ast.Name) and node.id in true_vars
+
+
+def _static_header_text(node: Optional[ast.AST], doc_ids: set[int]) -> Optional[str]:
+    if node is None:
+        return None
+    raw = _const_str(node, doc_ids)
+    if raw is not None:
+        return raw
+    if isinstance(node, ast.JoinedStr):
+        parts = [
+            v.value
+            for v in node.values
+            if isinstance(v, ast.Constant) and isinstance(v.value, str)
+        ]
+        return "".join(parts) if parts else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _static_header_text(node.left, doc_ids)
+        right = _static_header_text(node.right, doc_ids)
+        if left is not None or right is not None:
+            return (left or "") + (right or "")
+    return None
+
+
+def _is_insecure_set_cookie_header(node: Optional[ast.AST], doc_ids: set[int]) -> bool:
+    text = _static_header_text(node, doc_ids)
+    if text is None:
+        return False
+    attrs = {seg.strip().lower() for seg in text.split(";")[1:]}
+    return "httponly" not in attrs or "secure" not in attrs
+
+
+def _check_insecure_cookie(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-016: cookie sem httponly/secure (set_cookie, config Flask/Django e Set-Cookie)."""
     hits: list[tuple[int, int, Optional[str]]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr == "set_cookie":
-                http = _cookie_kw_value(node.keywords, "httponly")
-                sec = _cookie_kw_value(node.keywords, "secure")
-                if http is not True or sec is not True:
-                    hits.append((node.lineno, node.col_offset + 1, None))
-            elif node.func.attr in ("update", "from_mapping") and _dotted_name(node.func.value).endswith("config"):
-                bad = any(kw.arg in _COOKIE_CONFIG_KEYS and not _is_true_constant(kw.value) for kw in node.keywords)
-                for arg in node.args:
+    seen_lines: set[int] = set()
+    doc_ids = _docstring_constant_ids(tree)
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    def inspect_expr(
+        expr: Optional[ast.AST],
+        true_vars: set[str],
+        false_vars: set[str],
+    ) -> None:
+        if expr is None:
+            return
+        for sub in ast.walk(expr):
+            if isinstance(sub, ast.Dict):
+                for k_node, v_node in zip(sub.keys, sub.values):
+                    k_str = _const_str(k_node, doc_ids)
+                    if (
+                        k_str is not None
+                        and k_str.strip().lower() == "set-cookie"
+                        and _is_insecure_set_cookie_header(v_node, doc_ids)
+                    ):
+                        add_hit(sub)
+                continue
+
+            if not isinstance(sub, ast.Call) or not isinstance(sub.func, ast.Attribute):
+                continue
+
+            if sub.func.attr == "set_cookie":
+                kw_map = {kw.arg: kw.value for kw in sub.keywords if kw.arg}
+                http_ok = _is_truthy_cookie_flag(kw_map.get("httponly"), true_vars)
+                sec_ok = _is_truthy_cookie_flag(kw_map.get("secure"), true_vars)
+                if not http_ok or not sec_ok:
+                    add_hit(sub)
+            elif (
+                sub.func.attr in ("update", "from_mapping")
+                and _dotted_name(sub.func.value).endswith("config")
+            ):
+                bad = any(
+                    kw.arg in _COOKIE_CONFIG_KEYS
+                    and _is_falsy_cookie_config(kw.value, false_vars)
+                    for kw in sub.keywords
+                )
+                for arg in sub.args:
                     if isinstance(arg, ast.Dict):
                         for key, val in zip(arg.keys, arg.values):
                             if (
-                                isinstance(key, ast.Constant)
-                                and key.value in _COOKIE_CONFIG_KEYS
-                                and not _is_true_constant(val)
+                                _const_str(key, doc_ids) in _COOKIE_CONFIG_KEYS
+                                and _is_falsy_cookie_config(val, false_vars)
                             ):
                                 bad = True
                 if bad:
-                    hits.append((node.lineno, node.col_offset + 1, None))
-        elif isinstance(node, ast.Assign):
-            for target in node.targets:
-                name = ""
-                if isinstance(target, ast.Name):
-                    name = target.id
-                elif isinstance(target, ast.Attribute):
-                    name = target.attr
-                elif isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
-                    name = str(target.slice.value)
-                if name in _COOKIE_CONFIG_KEYS and not _is_true_constant(node.value):
-                    hits.append((node.lineno, node.col_offset + 1, None))
+                    add_hit(sub)
+            elif sub.func.attr in _COOKIE_HEADER_METHODS and len(sub.args) >= 2:
+                h_name = _const_str(sub.args[0], doc_ids)
+                if (
+                    h_name is not None
+                    and h_name.strip().lower() == "set-cookie"
+                    and _is_insecure_set_cookie_header(sub.args[1], doc_ids)
+                ):
+                    add_hit(sub)
+
+    def handle_assign(
+        target: ast.AST,
+        val: Optional[ast.AST],
+        owner_node: ast.AST,
+        true_vars: set[str],
+        false_vars: set[str],
+    ) -> None:
+        if isinstance(target, ast.Name):
+            if _is_true_constant(val):
+                true_vars.add(target.id)
+                false_vars.discard(target.id)
+            elif isinstance(val, ast.Constant) and val.value is False:
+                false_vars.add(target.id)
+                true_vars.discard(target.id)
+            else:
+                true_vars.discard(target.id)
+                false_vars.discard(target.id)
+            if target.id in _COOKIE_CONFIG_KEYS and _is_falsy_cookie_config(val, false_vars):
+                add_hit(owner_node)
+        elif isinstance(target, ast.Attribute):
+            if target.attr in _COOKIE_CONFIG_KEYS and _is_falsy_cookie_config(val, false_vars):
+                add_hit(owner_node)
+        elif isinstance(target, ast.Subscript):
+            key_str = _const_str(target.slice, doc_ids)
+            if key_str is None:
+                return
+            if key_str in _COOKIE_CONFIG_KEYS and _is_falsy_cookie_config(val, false_vars):
+                add_hit(owner_node)
+            elif key_str.strip().lower() == "set-cookie":
+                if _is_insecure_set_cookie_header(val, doc_ids):
+                    add_hit(owner_node)
+
+    def scan_scope(
+        stmts: list[ast.stmt],
+        inherited_true: set[str],
+        inherited_false: set[str],
+    ) -> None:
+        true_vars = set(inherited_true)
+        false_vars = set(inherited_false)
+
+        def walk_stmts(block: list[ast.stmt]) -> None:
+            for stmt in block:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    scan_scope(stmt.body, true_vars, false_vars)
+                    continue
+
+                if isinstance(stmt, ast.Assign):
+                    inspect_expr(stmt.value, true_vars, false_vars)
+                    for raw_target in stmt.targets:
+                        for sub_target, sub_val in _iter_assign_pairs(raw_target, stmt.value):
+                            handle_assign(sub_target, sub_val, stmt, true_vars, false_vars)
+                elif isinstance(stmt, ast.AnnAssign):
+                    inspect_expr(stmt.value, true_vars, false_vars)
+                    handle_assign(stmt.target, stmt.value, stmt, true_vars, false_vars)
+                elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                    for item in stmt.items:
+                        inspect_expr(item.context_expr, true_vars, false_vars)
+                    walk_stmts(stmt.body)
+                elif isinstance(stmt, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+                    inspect_expr(
+                        getattr(stmt, "test", None) or getattr(stmt, "iter", None),
+                        true_vars,
+                        false_vars,
+                    )
+                    walk_stmts(stmt.body)
+                    walk_stmts(stmt.orelse)
+                elif isinstance(stmt, ast.Try):
+                    walk_stmts(stmt.body)
+                    for handler in stmt.handlers:
+                        walk_stmts(handler.body)
+                    walk_stmts(stmt.orelse)
+                    walk_stmts(stmt.finalbody)
+                else:
+                    inspect_expr(stmt, true_vars, false_vars)
+
+        walk_stmts(stmts)
+
+    if isinstance(tree, ast.Module):
+        scan_scope(tree.body, set(), set())
     return hits
 
 
