@@ -44,7 +44,7 @@ Metricas esperadas:
 
 | Metrica | Valor minimo |
 |---|---|
-| Verdadeiros positivos (VP) | 39 |
+| Verdadeiros positivos (VP) | 42 |
 | Falsos positivos (FP) | 0 |
 | Falsos negativos (FN) | 0 |
 | Precisao | 100% |
