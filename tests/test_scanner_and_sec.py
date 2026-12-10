@@ -246,21 +246,21 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
         self.assertTrue(any("node_modules" in s["file"] for s in res.skipped_files))
 
     def test_zip_encrypted_entry_does_not_abort_whole_archive(self) -> None:
-        """Entrada criptografada (RuntimeError no read) gera ScanError e não impede as demais."""
+        """Entrada criptografada (RuntimeError na leitura) gera ScanError e não impede as demais."""
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("vuln.py", 'SECRET_KEY = "sk-1234567890abcdef"\n')
             zf.writestr("encrypted.py", "conteudo qualquer\n")
 
         dados = buf.getvalue()
-        original_read = zipfile.ZipFile.read
+        original_open = zipfile.ZipFile.open
 
-        def fake_read(self, name, *args, **kwargs):
-            if name == "encrypted.py":
+        def fake_open(self, name, *args, **kwargs):
+            if getattr(name, "filename", name) == "encrypted.py":
                 raise RuntimeError("Arquivo criptografado: senha requerida")
-            return original_read(self, name, *args, **kwargs)
+            return original_open(self, name, *args, **kwargs)
 
-        with mock.patch("zipfile.ZipFile.read", fake_read):
+        with mock.patch("zipfile.ZipFile.open", fake_open):
             scanner = CodeGuardScanner()
             res = scanner.scan_uploaded_files([("projeto.zip", dados)])
 
@@ -272,21 +272,21 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
         )
 
     def test_zip_bad_crc_entry_does_not_abort_whole_archive(self) -> None:
-        """Entrada com CRC invalido (BadZipFile no read) gera ScanError e nao impede as demais."""
+        """Entrada com CRC invalido (BadZipFile na leitura) gera ScanError e nao impede as demais."""
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("vuln.py", 'SECRET_KEY = "sk-1234567890abcdef"\n')
             zf.writestr("crc_bad.py", "x = 1\n")
 
         dados = bytearray(buf.getvalue())
-        original_read = zipfile.ZipFile.read
+        original_open = zipfile.ZipFile.open
 
-        def fake_read(self, name, *args, **kwargs):
-            if name == "crc_bad.py":
+        def fake_open(self, name, *args, **kwargs):
+            if getattr(name, "filename", name) == "crc_bad.py":
                 raise zipfile.BadZipFile("Bad CRC")
-            return original_read(self, name, *args, **kwargs)
+            return original_open(self, name, *args, **kwargs)
 
-        with mock.patch("zipfile.ZipFile.read", fake_read):
+        with mock.patch("zipfile.ZipFile.open", fake_open):
             scanner = CodeGuardScanner()
             res = scanner.scan_uploaded_files([("projeto.zip", bytes(dados))])
 
@@ -452,6 +452,7 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
             res = scanner.scan_snippet("import telnetlib\n", language="python")
             self.assertEqual([f.rule_id for f in res.findings], ["CG-900"])
 
+
 class TestBenchmarkAndSampleProjects(unittest.TestCase):
     def test_all_sample_projects_match_ground_truth_and_safe_versions_have_zero_alerts(self) -> None:
         scanner = CodeGuardScanner()
@@ -603,6 +604,7 @@ class TestRuleActivationRF17(unittest.TestCase):
         )
         self.assertEqual(res.findings, [])
         self.assertEqual(res.ignored_findings, [])
-        
+
+
 if __name__ == "__main__":
     unittest.main()

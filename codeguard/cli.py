@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from codeguard.core.models import ScanConfig, Severity
+from codeguard.core.models import Rule, ScanConfig, Severity
 from codeguard.core.rule_loader import load_rules
 from codeguard.core.scanner import CodeGuardScanner
 from codeguard.report.exporter import (
@@ -26,6 +26,15 @@ def _ensure_utf8_stdout() -> None:
             sys.stdout.reconfigure(encoding="utf-8")
         except Exception:
             pass
+
+
+def _load_rules_or_none(rules_dir: Optional[str], include_disabled: bool = False) -> Optional[list[Rule]]:
+    """Carrega o catálogo de regras; em caso de falha imprime mensagem clara em stderr e retorna None."""
+    try:
+        return load_rules(rules_dir, include_disabled=include_disabled)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(f"Erro ao carregar as regras: {exc}", file=sys.stderr)
+        return None
 
 
 def _format_console_report(result) -> str:
@@ -108,7 +117,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--exclude-dir",
         action="append",
         default=[],
-        help="Diretório adicional a excluir da varredura (RF-35).",
+        help="Diretório adicional a excluir da varredura (RF-35). Pode repetir.",
+    )
+    scan_p.add_argument(
+        "--exclude-pattern",
+        action="append",
+        default=[],
+        help="Padrão glob de arquivos a excluir (ex.: --exclude-pattern '*.min.js'). Pode repetir.",
+    )
+    scan_p.add_argument(
+        "--rules-dir",
+        help="Diretório alternativo com regras YAML (padrão: catálogo embutido do CodeGuard).",
     )
     scan_p.add_argument(
         "--fail-on-findings",
@@ -119,6 +138,10 @@ def build_parser() -> argparse.ArgumentParser:
     # Subcomando: rules
     rules_p = subparsers.add_parser("rules", help="Lista o catálogo de regras carregadas (RF-15)")
     rules_p.add_argument("--format", choices=["text", "json"], default="text")
+    rules_p.add_argument(
+        "--rules-dir",
+        help="Diretório alternativo com regras YAML (padrão: catálogo embutido do CodeGuard).",
+    )
 
     # Subcomando: benchmark
     bench_p = subparsers.add_parser(
@@ -143,6 +166,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Recall mínimo aceitável (padrão: 1.0). Retorna 1 se ficar abaixo.",
     )
     bench_p.add_argument("-o", "--output", help="Arquivo Markdown opcional para gravar o relatório")
+    bench_p.add_argument(
+        "--rules-dir",
+        help="Diretório alternativo com regras YAML (padrão: catálogo embutido do CodeGuard).",
+    )
 
     # Subcomando: ui
     subparsers.add_parser("ui", help="Inicia a interface web Streamlit do CodeGuard")
@@ -151,8 +178,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _run_scan(args: argparse.Namespace) -> int:
+    # Carrega o catálogo uma única vez (incluindo regras desativadas, para validar --disable-rule)
+    # e o reaproveita no scanner, que já filtra as regras com enabled: false.
+    all_rules = _load_rules_or_none(args.rules_dir, include_disabled=True)
+    if all_rules is None:
+        return 2
+
     config = ScanConfig(min_severity=Severity.from_str(args.min_severity))
-    known_ids = {r.id.upper() for r in load_rules(include_disabled=True)}
+    known_ids = {r.id.upper() for r in all_rules}
     for rid in args.disable_rule:
         normalized = rid.strip().upper()
         if normalized not in known_ids:
@@ -160,8 +193,11 @@ def _run_scan(args: argparse.Namespace) -> int:
         config.disabled_rule_ids.add(normalized)
     for ex_dir in args.exclude_dir:
         config.excluded_dirs.add(ex_dir.strip())
+    for pattern in args.exclude_pattern:
+        if pattern.strip():
+            config.excluded_patterns.append(pattern.strip())
 
-    scanner = CodeGuardScanner(config=config)
+    scanner = CodeGuardScanner(rules=all_rules, config=config)
     result = scanner.scan_path(args.target)
 
     if args.format == "json":
@@ -192,7 +228,9 @@ def _run_scan(args: argparse.Namespace) -> int:
 
 
 def _run_rules(args: argparse.Namespace) -> int:
-    rules = load_rules()
+    rules = _load_rules_or_none(args.rules_dir)
+    if rules is None:
+        return 2
     if args.format == "json":
         print(json.dumps([r.to_dict() for r in rules], ensure_ascii=False, indent=2))
         return 0
@@ -213,7 +251,11 @@ def _run_benchmark(args: argparse.Namespace) -> int:
         print(f"Diretório de amostras não encontrado: {samples_root}", file=sys.stderr)
         return 2
 
-    scanner = CodeGuardScanner()
+    rules = _load_rules_or_none(args.rules_dir)
+    if rules is None:
+        return 2
+
+    scanner = CodeGuardScanner(rules=rules)
     gt_files = sorted(samples_root.rglob("ground_truth.json"))
     if not gt_files:
         print(f"Nenhum arquivo ground_truth.json encontrado em {samples_root}", file=sys.stderr)
