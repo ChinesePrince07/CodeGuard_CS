@@ -132,6 +132,38 @@ CASES: list[Case] = [
         });
         """,
     ),
+    pos(
+        "CG-015",
+        "javascript",
+        "CG-015 pos: redirecionamento direto para destino informado pelo usuário",
+        """
+        app.get("/sair", (req, res) => {
+            res.redirect(req.query.destino);
+        });
+        """,
+    ),
+    neg(
+        "CG-015",
+        "javascript",
+        "CG-015 neg: corpo validado por esquema Zod antes de salvar",
+        """
+        app.post("/perfil", (req, res) => {
+            const dados = perfilSchema.parse(req.body);
+            db.save(dados.nome);
+        });
+        """,
+    ),
+    neg(
+        "CG-015",
+        "javascript",
+        "CG-015 neg: redirecionamento só para destinos de uma lista fixa",
+        """
+        app.get("/sair", (req, res) => {
+            const destino = DESTINOS[req.query.destino] || "/";
+            res.redirect(destino);
+        });
+        """,
+    ),
     neg(
         "CG-015",
         "python",
