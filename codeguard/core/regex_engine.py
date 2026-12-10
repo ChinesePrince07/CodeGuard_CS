@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from typing import Optional
 
 from codeguard.core.models import Finding, IgnoredFinding, Rule
@@ -67,13 +68,34 @@ def extract_context(lines: list[str], line_number: int, radius: int = 2) -> tupl
     return before, after
 
 
+def _multiline_columns(patterns: list[re.Pattern[str]], masked_text: str) -> dict[int, int]:
+    """Busca padrões no arquivo inteiro e retorna {linha: coluna} (base 1) do início de cada ocorrência."""
+    columns: dict[int, int] = {}
+    if not patterns:
+        return columns
+
+    line_starts = [0]
+    for line in masked_text.splitlines(keepends=True):
+        line_starts.append(line_starts[-1] + len(line))
+
+    for regex in patterns:
+        for match in regex.finditer(masked_text):
+            line_num = bisect_right(line_starts, match.start())
+            columns.setdefault(line_num, match.start() - line_starts[line_num - 1] + 1)
+    return columns
+
+
 def apply_regex_rules(
     content: str,
     file_path: str,
     language: str,
     rules: list[Rule],
 ) -> tuple[list[Finding], list[IgnoredFinding]]:
-    """Aplica todas as regras baseadas em regex (ou parte regex de híbridas) sobre o conteúdo."""
+    """Aplica todas as regras baseadas em regex (ou parte regex de híbridas) sobre o conteúdo.
+
+    Os padrões são testados linha a linha. Os que usam a flag (?s) são testados no arquivo inteiro,
+    e o achado aponta para a linha em que a ocorrência começa.
+    """
     findings: list[Finding] = []
     ignored: list[IgnoredFinding] = []
     lines = content.splitlines()
@@ -95,6 +117,12 @@ def apply_regex_rules(
     masked_text, comment_texts = mask_comments(content, language)
     masked_lines = masked_text.splitlines()
 
+    prepared_rules: list[tuple[Rule, list[re.Pattern[str]], dict[int, int]]] = []
+    for rule, compiled in applicable_rules:
+        by_line = [p for p in compiled if not p.flags & re.DOTALL]
+        multiline = [p for p in compiled if p.flags & re.DOTALL]
+        prepared_rules.append((rule, by_line, _multiline_columns(multiline, masked_text)))
+
     for line_idx, raw_line in enumerate(lines):
         line_num = line_idx + 1
         # Casa padrões apenas contra o código (comentários viram espaços, colunas preservadas);
@@ -103,15 +131,15 @@ def apply_regex_rules(
         if not code_for_match.strip():
             continue
 
-        for rule, patterns in applicable_rules:
-            matched_obj: Optional[re.Match[str]] = None
+        for rule, patterns, multiline_columns in prepared_rules:
+            column = multiline_columns.get(line_num)
             for regex in patterns:
                 m = regex.search(code_for_match)
                 if m:
-                    matched_obj = m
+                    column = m.start() + 1
                     break
 
-            if matched_obj is None:
+            if column is None:
                 continue
 
             suppression_reason = check_suppression(line_comment(comment_texts, line_num), rule.id)
@@ -139,7 +167,7 @@ def apply_regex_rules(
                     cwe=rule.cwe,
                     file_path=file_path,
                     line=line_num,
-                    column=matched_obj.start() + 1,
+                    column=column,
                     snippet=raw_line.strip(),
                     context_before=before,
                     context_after=after,
