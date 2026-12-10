@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import io
+import lzma
 import os
 import re
 import time
@@ -19,7 +20,7 @@ from codeguard.core.models import (
     ScanError,
     ScanResult,
 )
-from codeguard.core.regex_engine import apply_regex_rules
+from codeguard.core.regex_engine import apply_regex_rules, extract_context
 from codeguard.core.rule_loader import load_rules
 
 EXTENSION_LANGUAGE_MAP: dict[str, str] = {
@@ -38,6 +39,25 @@ CONFIG_FILENAMES: set[str] = {
     "requirements-dev.txt",
     "package.json",
 }
+
+
+def _strip_common_indent(code: str) -> tuple[str, str]:
+    """
+    Remove o recuo comum de um trecho colado, sem alterar a numeração das linhas.
+
+    Diferente de textwrap.dedent, linhas só de comentário não entram no cálculo: um comentário
+    na coluna 0 no meio de um bloco recuado é Python válido. Retorna (código, recuo removido).
+    """
+    lines = code.splitlines(keepends=True)
+    indents = [
+        line[: len(line) - len(line.lstrip(" \t"))]
+        for line in lines
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    margin = os.path.commonprefix(indents)
+    if not margin:
+        return code, ""
+    return "".join(line.removeprefix(margin) for line in lines), margin
 
 
 def detect_language(filename: Optional[str] = None, content: str = "") -> Optional[str]:
@@ -245,9 +265,18 @@ class CodeGuardScanner:
             result.duration_ms = (time.perf_counter() - t0) * 1000
             return result.finalize()
 
-        chosen_lang = language.lower() if language and language != "auto" else detect_language(None, code)
+        # Trecho copiado do meio de uma função vem recuado, o que seria erro de sintaxe em Python.
+        source, margin = _strip_common_indent(code)
+        chosen_lang = language.lower() if language and language != "auto" else detect_language(None, source)
         rules = self.active_rules()
-        self._scan_single_text(code, virtual_filename, chosen_lang, rules, result)
+        self._scan_single_text(source, virtual_filename, chosen_lang, rules, result)
+        if margin:
+            # Coluna e contexto voltam a corresponder ao texto que o usuário colou.
+            original_lines = code.splitlines()
+            for finding in result.findings:
+                if original_lines[finding.line - 1].startswith(margin):
+                    finding.column += len(margin)
+                finding.context_before, finding.context_after = extract_context(original_lines, finding.line)
         result.duration_ms = (time.perf_counter() - t0) * 1000
         return result.finalize()
 
@@ -328,7 +357,8 @@ class CodeGuardScanner:
         """Inspeciona arquivo .zip em memória com defesas contra ZipSlip e ZipBomb (RF-03, RF-05, RNF-04)."""
         try:
             zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
-        except zipfile.BadZipFile:
+        except (zipfile.BadZipFile, ValueError, NotImplementedError):
+            # .zip truncado ou adulterado pode falhar com outras exceções além de BadZipFile (RF-11).
             result.errors.append(
                 ScanError(
                     file_path=archive_name,
@@ -392,7 +422,16 @@ class CodeGuardScanner:
                 try:
                     with zf.open(info) as fh:
                         data = fh.read(max_file + 1)
-                except (RuntimeError, zipfile.BadZipFile, NotImplementedError, zlib.error, OSError) as exc:
+                except (
+                    RuntimeError,
+                    ValueError,
+                    EOFError,
+                    OSError,
+                    NotImplementedError,
+                    zipfile.BadZipFile,
+                    zlib.error,
+                    lzma.LZMAError,
+                ) as exc:
                     result.errors.append(
                         ScanError(
                             file_path=f"{archive_name}:{entry_path}",
