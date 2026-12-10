@@ -84,6 +84,6 @@ Os mesmos 6 aparecem na versão vulnerável e na corrigida.
 
 ## Limitações desta medição
 
-- Os projetos foram escritos a partir do catálogo do documento de escopo, com apoio de IA que já tinha lido parte das regras. O gabarito foi fechado antes da execução, mas o teste não é 100% cego.
+- Os projetos foram escritos a partir do catálogo do documento de escopo, e parte das regras já era conhecida. O gabarito foi fechado antes da execução, mas o teste não é 100% cego.
 - São projetos pequenos e didáticos. Os números não representam o desempenho em sistemas reais.
 - O cálculo aceita diferença de até 2 linhas entre o achado e o gabarito.
