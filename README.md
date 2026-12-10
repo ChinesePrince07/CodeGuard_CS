@@ -131,6 +131,7 @@ codeguard/
   cli.py                # Interface de linha de comando
 tests/
   samples/              # 3 projetos (Flask, Express, Misto) com versão vulnerável, segura e gabarito
+  blind_benchmark/      # 12 projetos do benchmark cego, fora do CI (ver docs/benchmark_cego.md)
   test_rules.py         # Testes positivo + negativo para cada regra (CG-001 a CG-022)
   test_scanner_and_sec.py  # Testes de integração, segurança da ferramenta, CLI e relatórios
   test_contract_schemas.py # Contrato dos models contra agents/schemas/*.json
@@ -138,6 +139,7 @@ auditoria/              # Corpus de regressão e auditoria de exemplo
 docs/
   architecture_and_decisions.md
   benchmark_report.md
+  benchmark_cego.md
   demo_script.md
 agents/                 # Contrato para agentes (models, schemas, padrões, checklist)
 AGENTS.md               # Ponto de entrada para agentes
@@ -151,27 +153,27 @@ Dockerfile              # Imagem multi-stage do backend (sem portas HTTP)
 
 | ID       | Padrão inseguro                                                                | Linguagens | Motor   | OWASP 2021 | CWE      | Severidade |
 | -------- | ------------------------------------------------------------------------------ | ---------- | ------- | ---------- | -------- | ---------- |
-| `CG-001` | Segredo ou API key hardcoded                                                   | Py, JS     | Regex   | A02        | CWE-798  | Alta       |
-| `CG-002` | Senha em texto puro / comparação direta                                        | Py, JS     | Regex   | A02        | CWE-256  | Alta       |
-| `CG-003` | Hash fraco para senha (MD5 / SHA-1)                                            | Py, JS     | Regex   | A02        | CWE-328  | Alta       |
-| `CG-004` | SQL montado por concatenação / interpolação                                    | Py, JS     | Regex   | A03        | CWE-89   | Crítica    |
-| `CG-005` | `eval` / `exec` / `new Function` dinâmico                                      | Py, JS     | Regex   | A03        | CWE-95   | Crítica    |
-| `CG-006` | Comando de sistema via shell (`os.system`, `shell=True`, `exec`)               | Py, JS     | Regex   | A03        | CWE-78   | Crítica    |
+| `CG-001` | Segredo ou API key hardcoded                                                   | Py, JS     | Híbrido | A02        | CWE-798  | Alta       |
+| `CG-002` | Senha em texto puro / comparação direta                                        | Py, JS     | Híbrido | A02        | CWE-256  | Alta       |
+| `CG-003` | Hash fraco para senha (MD5 / SHA-1)                                            | Py, JS     | Híbrido | A02        | CWE-328  | Alta       |
+| `CG-004` | SQL montado por concatenação / interpolação                                    | Py, JS     | Híbrido | A03        | CWE-89   | Crítica    |
+| `CG-005` | `eval` / `exec` / `new Function` dinâmico                                      | Py, JS     | Híbrido | A03        | CWE-95   | Crítica    |
+| `CG-006` | Comando de sistema via shell (`os.system`, `shell=True`, `exec`)               | Py, JS     | Híbrido | A03        | CWE-78   | Crítica    |
 | `CG-007` | Renderização vulnerável a XSS (`innerHTML`, `\|safe`, `render_template_string`) | Py, JS     | Regex   | A03        | CWE-79   | Alta       |
-| `CG-008` | Modo debug ativo diretamente no código                                         | Py, JS     | Regex   | A05        | CWE-489  | Média      |
-| `CG-009` | Desserialização insegura (`pickle.loads`, `yaml.load`)                         | Py         | Regex   | A08        | CWE-502  | Alta       |
-| `CG-010` | Verificação TLS/SSL desabilitada (`verify=False`, `rejectUnauthorized: false`) | Py, JS     | Regex   | A02        | CWE-295  | Média      |
-| `CG-011` | Aleatoriedade insegura para tokens (`random`, `Math.random`)                   | Py, JS     | Regex   | A02        | CWE-338  | Média      |
-| `CG-012` | CORS aberto (`*`)                                                              | Py, JS     | Regex   | A05        | CWE-942  | Média      |
+| `CG-008` | Modo debug ativo diretamente no código                                         | Py, JS     | Híbrido | A05        | CWE-489  | Média      |
+| `CG-009` | Desserialização insegura (`pickle.loads`, `yaml.load`)                         | Py         | AST     | A08        | CWE-502  | Alta       |
+| `CG-010` | Verificação TLS/SSL desabilitada (`verify=False`, `rejectUnauthorized: false`) | Py, JS     | Híbrido | A02        | CWE-295  | Média      |
+| `CG-011` | Aleatoriedade insegura para tokens (`random`, `Math.random`)                   | Py, JS     | Híbrido | A02        | CWE-338  | Média      |
+| `CG-012` | CORS aberto (`*`)                                                              | Py, JS     | Híbrido | A05        | CWE-942  | Média      |
 | `CG-013` | Rota web sem proteção de autenticação                                          | Py         | AST     | A01        | CWE-306  | Alta       |
 | `CG-014` | Acesso a objeto por ID sem checar dono (IDOR provável)                         | Py         | AST     | A01        | CWE-639  | Média      |
 | `CG-015` | Uso direto de entrada HTTP sem validação prévia                                | Py, JS     | Híbrido | A03        | CWE-20   | Média      |
-| `CG-016` | Cookie sem `Secure` ou `HttpOnly`                                              | Py, JS     | Regex   | A05        | CWE-614  | Média      |
-| `CG-017` | JWT sem verificação de assinatura ou algoritmo `none`                          | Py, JS     | Regex   | A07        | CWE-347  | Alta       |
+| `CG-016` | Cookie sem `Secure` ou `HttpOnly`                                              | Py, JS     | Híbrido | A05        | CWE-614  | Média      |
+| `CG-017` | JWT sem verificação de assinatura ou algoritmo `none`                          | Py, JS     | Híbrido | A07        | CWE-347  | Alta       |
 | `CG-018` | Exceção interna ou stack trace exposto ao cliente                              | Py, JS     | Híbrido | A05        | CWE-209  | Baixa      |
-| `CG-019` | Log de dado sensível (senha, chave, token)                                     | Py, JS     | Regex   | A09        | CWE-532  | Média      |
+| `CG-019` | Log de dado sensível (senha, chave, token)                                     | Py, JS     | Híbrido | A09        | CWE-532  | Média      |
 | `CG-020` | Upload de arquivo sem validação de extensão/nome seguro                        | Py         | AST     | A04        | CWE-434  | Média      |
-| `CG-021` | Proteção CSRF desativada                                                       | Py, JS     | Regex   | A01        | CWE-352  | Média      |
+| `CG-021` | Proteção CSRF desativada                                                       | Py, JS     | Híbrido | A01        | CWE-352  | Média      |
 | `CG-022` | Dependência sem versão fixada ou vulnerável conhecida                          | Config     | Regex   | A06        | CWE-1104 | Baixa      |
 
 ---
@@ -262,7 +264,7 @@ O projeto usa GitHub Actions para lint, testes, benchmark e build da imagem Dock
 O workflow `.github/workflows/ci.yml` roda em todo push e pull request para a `main`, em matriz Python **3.11 / 3.12**:
 
 1. **Lint:** `ruff check .` (erros de sintaxe, imports e nomes indefinidos).
-2. **Testes:** `pytest -q` (90 testes unitários, de integração e de contrato).
+2. **Testes:** `pytest -q` (testes unitários, de integração e de contrato).
 3. **Benchmark:** `python -m codeguard.cli benchmark --min-precision 1.0 --min-recall 1.0` (quality gate: falha se precisão ou recall caírem, ou se houver alerta nas versões seguras).
 4. **Build Docker:** roda em todo push e pull request, depois de lint e testes.
    - Em pull request, a imagem é construída e validada com smoke tests (as regras carregam e os templates estão empacotados), sem login nem push.

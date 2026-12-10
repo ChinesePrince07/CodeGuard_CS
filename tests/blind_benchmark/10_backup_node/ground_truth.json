@@ -1,0 +1,13 @@
+{
+  "project_name": "Ferramenta de backup (Node)",
+  "expected_findings": [
+    {"file": "backup.js", "line": 6, "rule_id": "CG-010", "description": "TLS desligado no processo inteiro"},
+    {"file": "backup.js", "line": 10, "rule_id": "CG-002", "description": "senha em texto puro"},
+    {"file": "backup.js", "line": 14, "rule_id": "CG-006", "description": "pasta interpolada no shell"},
+    {"file": "backup.js", "line": 19, "rule_id": "CG-010", "description": "certificado não verificado"},
+    {"file": "backup.js", "line": 29, "rule_id": "CG-005", "description": "código do arquivo de configuração executado"},
+    {"file": "backup.js", "line": 32, "rule_id": "CG-006", "description": "comando concatenado"},
+    {"file": "package.json", "line": 5, "rule_id": "CG-022", "description": "versão com CVE conhecida"},
+    {"file": "package.json", "line": 6, "rule_id": "CG-022", "description": "qualquer versão aceita"}
+  ]
+}

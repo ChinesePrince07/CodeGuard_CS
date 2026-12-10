@@ -1,0 +1,13 @@
+{
+  "project_name": "API de tarefas (FastAPI)",
+  "expected_findings": [
+    {"file": "api.py", "line": 10, "rule_id": "CG-008", "description": "debug ativo"},
+    {"file": "api.py", "line": 14, "rule_id": "CG-012", "description": "qualquer origem liberada"},
+    {"file": "api.py", "line": 28, "rule_id": "CG-017", "description": "assinatura do JWT não é verificada"},
+    {"file": "api.py", "line": 38, "rule_id": "CG-004", "description": "ORDER BY interpolado"},
+    {"file": "api.py", "line": 48, "rule_id": "CG-014", "description": "não confere o dono da tarefa"},
+    {"file": "api.py", "line": 55, "rule_id": "CG-013", "description": "exclusão sem autenticação"},
+    {"file": "api.py", "line": 56, "rule_id": "CG-014", "description": "apaga tarefa de qualquer pessoa"},
+    {"file": "api.py", "line": 71, "rule_id": "CG-018", "description": "mensagem interna devolvida ao cliente"}
+  ]
+}

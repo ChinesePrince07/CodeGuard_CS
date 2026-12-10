@@ -1,0 +1,13 @@
+{
+  "project_name": "Chat (Node e JavaScript no navegador)",
+  "expected_findings": [
+    {"file": "server.js", "line": 11, "rule_id": "CG-001", "description": "segredo da sessão fixo no código"},
+    {"file": "server.js", "line": 14, "rule_id": "CG-016", "description": "cookie de sessão sem Secure"},
+    {"file": "server.js", "line": 17, "rule_id": "CG-021", "description": "proteção CSRF desligada"},
+    {"file": "server.js", "line": 21, "rule_id": "CG-019", "description": "token no log"},
+    {"file": "server.js", "line": 22, "rule_id": "CG-017", "description": "aceita algoritmo none"},
+    {"file": "server.js", "line": 27, "rule_id": "CG-007", "description": "nome da sala refletido no HTML"},
+    {"file": "public/chat.js", "line": 8, "rule_id": "CG-007", "description": "mensagem inserida como HTML"},
+    {"file": "public/chat.js", "line": 14, "rule_id": "CG-007", "description": "texto digitado inserido como HTML"}
+  ]
+}
