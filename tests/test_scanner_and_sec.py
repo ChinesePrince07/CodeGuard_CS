@@ -516,6 +516,14 @@ class TestBenchmarkAndSampleProjects(unittest.TestCase):
             rc_ok = cli_main(["scan", str(limpo)])
             self.assertEqual(rc_ok, 0, "arquivo limpo sem --fail-on-findings deve retornar 0")
 
+    def test_cli_scan_corrupted_zip_returns_2(self) -> None:
+        """Pacote .zip corrompido retorna codigo 2, com ou sem --fail-on-findings."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ruim = Path(tmpdir) / "ruim.zip"
+            ruim.write_bytes(b"lixo")
+            self.assertEqual(cli_main(["scan", str(ruim)]), 2)
+            self.assertEqual(cli_main(["scan", str(ruim), "--fail-on-findings"]), 2)
+
     def test_benchmark_min_precision_quality_gate(self) -> None:
         """--min-precision acima da precisao atual (1.0) deve fazer o benchmark retornar 1."""
         rc = cli_main(["benchmark", "--min-precision", "1.1"])
