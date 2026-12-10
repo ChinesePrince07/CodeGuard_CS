@@ -222,7 +222,7 @@ def _run_scan(args: argparse.Namespace) -> int:
     if args.fail_on_findings and result.findings:
         return 1
     # Caminho inexistente ou alvo nao lido: codigo de erro 2 (independente de --fail-on-findings)
-    if any(err.error_type == "FileNotFound" for err in result.errors):
+    if any(err.error_type in ("FileNotFound", "BadZipFile") for err in result.errors):
         return 2
     return 0
 
