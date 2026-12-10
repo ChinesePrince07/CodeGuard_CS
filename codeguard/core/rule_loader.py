@@ -179,7 +179,13 @@ def parse_yaml_text(content: str, source_file: Optional[str] = None) -> dict[str
         if not isinstance(loaded, dict):
             raise ValueError(f"YAML inválido{loc}: o arquivo deve conter um mapeamento chave-valor na raiz.")
         return loaded
-    return _fallback_parse_yaml(content)
+
+    parsed = _fallback_parse_yaml(content)
+    if not parsed:
+        # O parser de fallback ignora linhas que não casam com "chave: valor"; um arquivo sem nenhuma
+        # chave reconhecível não é uma regra válida e não deve passar em silêncio.
+        raise ValueError(f"YAML inválido{loc}: o arquivo deve conter um mapeamento chave-valor na raiz.")
+    return parsed
 
 
 def validate_rule_dict(data: dict[str, Any], source_file: Optional[str] = None) -> Rule:
@@ -277,7 +283,12 @@ def validate_rule_dict(data: dict[str, Any], source_file: Optional[str] = None) 
             f"Campo 'references' na regra '{rule_id}'{loc} deve conter ao menos uma URL http(s)."
         )
 
-    enabled = bool(data.get("enabled", True))
+    # 'enabled' deve ser um booleano de verdade: bool("false") seria True e ativaria a regra sem querer.
+    enabled = data.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError(
+            f"Campo 'enabled' deve ser true ou false (sem aspas) na regra '{rule_id}'{loc}; recebido: {enabled!r}."
+        )
 
     return Rule(
         id=rule_id,
@@ -305,6 +316,8 @@ def load_rules(rules_dir: Optional[Path | str] = None, include_disabled: bool = 
     """
     Percorre recursivamente o diretório de regras (RF-16) e carrega todos os arquivos .yaml/.yml.
     Adicionar uma nova regra basta criar um novo arquivo YAML sem tocar no código-fonte.
+
+    IDs duplicados são rejeitados mesmo quando uma das regras está com ``enabled: false``.
     """
     base_dir = Path(rules_dir) if rules_dir else DEFAULT_RULES_DIR
     if not base_dir.exists():
@@ -316,14 +329,19 @@ def load_rules(rules_dir: Optional[Path | str] = None, include_disabled: bool = 
     )
 
     rules_by_id: dict[str, Rule] = {}
+    id_sources: dict[str, str] = {}
     for file_path in yaml_files:
-        content = file_path.read_text(encoding="utf-8")
+        try:
+            content = file_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError(f"Não foi possível ler o arquivo de regra {file_path}: {exc}") from exc
         raw_data = parse_yaml_text(content, source_file=str(file_path))
         rule = validate_rule_dict(raw_data, source_file=str(file_path))
-        if rule.id in rules_by_id:
+        if rule.id in id_sources:
             raise ValueError(
-                f"ID de regra duplicado '{rule.id}' em {file_path} (já definido em {rules_by_id[rule.id].source_file})."
+                f"ID de regra duplicado '{rule.id}' em {file_path} (já definido em {id_sources[rule.id]})."
             )
+        id_sources[rule.id] = str(file_path)
         if rule.enabled or include_disabled:
             rules_by_id[rule.id] = rule
 

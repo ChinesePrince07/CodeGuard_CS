@@ -114,6 +114,22 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
         self.assertEqual([f.line for f in res.findings], [2])
         self.assertEqual(res.ignored_findings, [])
 
+    def test_indented_snippet_matches_unindented(self) -> None:
+        flat = "x = 1\neval(x)\n"
+        for indent in ("    ", "\t"):
+            code = "".join(indent + ln for ln in flat.splitlines(keepends=True))
+            res = self._scan_rule("CG-005", code, "python", "a.py")
+            ref = self._scan_rule("CG-005", flat, "python", "a.py")
+            self.assertEqual(res.errors, [])
+            self.assertEqual([(f.rule_id, f.line) for f in res.findings], [(f.rule_id, f.line) for f in ref.findings])
+            self.assertEqual(res.findings[0].column, ref.findings[0].column + len(indent))
+            self.assertEqual(res.findings[0].context_before, [f"1: {indent}x = 1"])
+
+    def test_indented_snippet_with_comment_at_column_zero(self) -> None:
+        code = "    a = 1\n# nota\n    eval(a)\n"
+        res = self._scan_rule("CG-005", code, "python", "a.py")
+        self.assertEqual([f.line for f in res.findings], [3])
+
     def test_codeguard_ignore_on_decorated_routes(self) -> None:
         # 1. Marcador na linha do def
         on_def = self._scan_rule(
