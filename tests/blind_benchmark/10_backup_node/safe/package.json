@@ -1,0 +1,9 @@
+{
+  "name": "backup-cli",
+  "version": "1.0.0",
+  "dependencies": {
+    "axios": "1.7.9",
+    "node-cron": "3.0.3",
+    "dotenv": "16.4.5"
+  }
+}

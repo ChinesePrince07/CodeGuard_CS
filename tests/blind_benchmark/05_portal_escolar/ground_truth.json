@@ -1,0 +1,12 @@
+{
+  "project_name": "Portal escolar (Flask)",
+  "expected_findings": [
+    {"file": "portal.py", "line": 22, "rule_id": "CG-002", "description": "senha gravada em texto puro"},
+    {"file": "portal.py", "line": 30, "rule_id": "CG-003", "description": "senha com MD5"},
+    {"file": "portal.py", "line": 37, "rule_id": "CG-016", "description": "cookie sem Secure e HttpOnly"},
+    {"file": "portal.py", "line": 44, "rule_id": "CG-011", "description": "código de recuperação previsível"},
+    {"file": "portal.py", "line": 46, "rule_id": "CG-019", "description": "código de recuperação no log"},
+    {"file": "portal.py", "line": 64, "rule_id": "CG-020", "description": "upload sem validar tipo nem nome"},
+    {"file": "portal.py", "line": 70, "rule_id": "CG-018", "description": "stack trace devolvido ao cliente"}
+  ]
+}

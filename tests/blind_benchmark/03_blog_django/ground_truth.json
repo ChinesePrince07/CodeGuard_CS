@@ -1,0 +1,14 @@
+{
+  "project_name": "Blog (Django)",
+  "expected_findings": [
+    {"file": "settings.py", "line": 5, "rule_id": "CG-001", "description": "SECRET_KEY fixa no código"},
+    {"file": "settings.py", "line": 6, "rule_id": "CG-008", "description": "debug ativo"},
+    {"file": "settings.py", "line": 16, "rule_id": "CG-002", "description": "senha do banco em texto puro"},
+    {"file": "settings.py", "line": 22, "rule_id": "CG-003", "description": "senhas com MD5"},
+    {"file": "settings.py", "line": 25, "rule_id": "CG-016", "description": "cookie de sessão sem Secure"},
+    {"file": "settings.py", "line": 26, "rule_id": "CG-012", "description": "qualquer origem liberada"},
+    {"file": "views.py", "line": 14, "rule_id": "CG-004", "description": "SQL montado com operador %"},
+    {"file": "views.py", "line": 18, "rule_id": "CG-021", "description": "proteção CSRF desligada na view"},
+    {"file": "views.py", "line": 34, "rule_id": "CG-007", "description": "HTML do usuário marcado como seguro"}
+  ]
+}
