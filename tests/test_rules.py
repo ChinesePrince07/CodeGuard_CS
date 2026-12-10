@@ -34,13 +34,17 @@ class TestCatalogMetadata(unittest.TestCase):
             self.assertGreaterEqual(len(r.references), 1, f"Sem referências em {r.id}")
 
     def test_catalog_regex_patterns_resist_redos_inputs(self) -> None:
-        """Smoke test anti-ReDoS: cada padrão contra 7 entradas hostis em < 0,5 s."""
+        """Smoke test anti-ReDoS: cada padrão contra 10 entradas hostis em < 0,5 s."""
         hostile_inputs = [
             # Formas específicas das regras de injeção/XSS (50k caracteres)
             "{{" + ("a|" * 25_000),
             "`SELECT " + ("${a}" * 12_500),
             ".innerHTML" + (" " * 50_000),
             '"SELECT \\' * 5_500,
+            # Linha única e longa, como em código minificado (20 mil caracteres)
+            "a_" * 10_240,
+            "a." * 10_240,
+            "a$" * 10_240,
             # Entradas clássicas de backtracking: repetição seguida de um terminador que nunca casa.
             # Mantidas curtas (25 repetições): um padrão catastrófico já estoura 0,5 s, sem travar o teste.
             "a" * 25 + "!",
