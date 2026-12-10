@@ -562,27 +562,150 @@ def _check_unvalidated_input(tree: ast.AST, lines: list[str]) -> list[tuple[int,
     return hits
 
 
-def _check_exposed_exceptions(tree: ast.AST, lines: list[str]) -> list[tuple[int, int, Optional[str]]]:
-    """CG-018: Detecta blocos except que retornam stack trace ou mensagem bruta da exceção na resposta HTTP."""
-    hits: list[tuple[int, int, Optional[str]]] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.ExceptHandler):
+_TRACEBACK_FORMAT_FUNCS = {
+    "traceback.format_exc",
+    "traceback.format_exception",
+    "traceback.format_exception_only",
+    "traceback.format_tb",
+    "traceback.format_stack",
+    "format_exc",
+    "format_exception",
+}
+_HTTP_EXCEPTION_CLASSES = {"HTTPException", "APIException"}
+_HTTP_ABORT_FUNCS = {"abort", "flask.abort", "werkzeug.exceptions.abort"}
+_SAFE_EXC_ATTRS = {"code", "status_code"}
+
+
+def _expr_exposes_exception(
+    expr: Optional[ast.AST],
+    exc_var: Optional[str],
+    tainted_vars: set[str],
+    imports: dict[str, str],
+) -> bool:
+    """True se a expressão referencia traceback.*, a variável da exceção ou variável derivada."""
+    if expr is None:
+        return False
+    stack: list[ast.AST] = [expr]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, ast.Constant):
             continue
-        exc_var = node.name  # ex.: 'e' em 'except Exception as e:'
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Return) and sub.value is not None:
-                ret_src = _decorator_to_str(sub.value)
-                has_traceback = "traceback.format_exc" in ret_src or "format_exception" in ret_src
-                has_raw_exc = bool(
-                    exc_var
-                    and (
-                        f"str({exc_var})" in ret_src
-                        or f"repr({exc_var})" in ret_src
-                        or f"{{{exc_var}}}" in ret_src
-                    )
-                )
-                if has_traceback or has_raw_exc:
-                    hits.append((sub.lineno, sub.col_offset + 1, None))
+        if isinstance(cur, ast.Call):
+            if _resolved_name(cur.func, imports) in _TRACEBACK_FORMAT_FUNCS:
+                return True
+        if isinstance(cur, ast.Attribute):
+            if (
+                exc_var
+                and isinstance(cur.value, ast.Name)
+                and cur.value.id == exc_var
+                and cur.attr in _SAFE_EXC_ATTRS
+            ):
+                continue
+        if isinstance(cur, ast.Name):
+            if cur.id in tainted_vars or (exc_var and cur.id == exc_var):
+                return True
+        stack.extend(ast.iter_child_nodes(cur))
+    return False
+
+
+_ERROR_HANDLER_DECORATORS = {"errorhandler", "exception_handler", "app_errorhandler"}
+
+
+def _error_handler_exc_param(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> Optional[str]:
+    """Retorna o nome do parâmetro de exceção se a função for decorada como error handler HTTP."""
+    is_handler = False
+    for dec in func_node.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        dec_name = target.attr if isinstance(target, ast.Attribute) else (
+            target.id if isinstance(target, ast.Name) else ""
+        )
+        if dec_name in _ERROR_HANDLER_DECORATORS:
+            is_handler = True
+            break
+    if not is_handler or not func_node.args.args:
+        return None
+    # Flask @errorhandler(e): 1 param; FastAPI @exception_handler(request, exc): último param
+    return func_node.args.args[-1].arg
+
+
+def _check_exposed_exceptions(
+    tree: ast.AST, lines: list[str]
+) -> list[tuple[int, int, Optional[str]]]:
+    """CG-018: Detecta blocos except e error handlers expondo stack trace ou exceção ao cliente."""
+    hits: list[tuple[int, int, Optional[str]]] = []
+    seen_lines: set[int] = set()
+    imports = _import_map(tree)
+
+    def add_hit(node: ast.AST) -> None:
+        ln = getattr(node, "lineno", 0)
+        if ln and ln not in seen_lines:
+            seen_lines.add(ln)
+            hits.append((ln, getattr(node, "col_offset", 0) + 1, None))
+
+    def scan_exc_block(stmts: list[ast.stmt], exc_var: Optional[str]) -> None:
+        tainted_vars: set[str] = set()
+
+        def walk_stmts(block: list[ast.stmt]) -> None:
+            for stmt in block:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+
+                if isinstance(stmt, ast.Assign):
+                    for raw_target in stmt.targets:
+                        for sub_target, sub_val in _iter_assign_pairs(raw_target, stmt.value):
+                            if isinstance(sub_target, ast.Name):
+                                if _expr_exposes_exception(
+                                    sub_val, exc_var, tainted_vars, imports
+                                ):
+                                    tainted_vars.add(sub_target.id)
+                                else:
+                                    tainted_vars.discard(sub_target.id)
+
+                elif isinstance(stmt, ast.AnnAssign):
+                    if isinstance(stmt.target, ast.Name):
+                        if _expr_exposes_exception(stmt.value, exc_var, tainted_vars, imports):
+                            tainted_vars.add(stmt.target.id)
+                        else:
+                            tainted_vars.discard(stmt.target.id)
+
+                elif isinstance(stmt, ast.Return):
+                    if _expr_exposes_exception(stmt.value, exc_var, tainted_vars, imports):
+                        add_hit(stmt)
+
+                elif isinstance(stmt, ast.Raise) and isinstance(stmt.exc, ast.Call):
+                    exc_cls = _resolved_name(stmt.exc.func, imports).rpartition(".")[2]
+                    if exc_cls in _HTTP_EXCEPTION_CLASSES and _expr_exposes_exception(
+                        stmt.exc, exc_var, tainted_vars, imports
+                    ):
+                        add_hit(stmt)
+
+                elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+                    if _resolved_name(stmt.value.func, imports) in _HTTP_ABORT_FUNCS:
+                        if _expr_exposes_exception(stmt.value, exc_var, tainted_vars, imports):
+                            add_hit(stmt.value)
+
+                elif isinstance(stmt, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+                    walk_stmts(stmt.body)
+                    walk_stmts(stmt.orelse)
+
+                elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                    walk_stmts(stmt.body)
+
+                elif isinstance(stmt, ast.Try):
+                    walk_stmts(stmt.body)
+                    walk_stmts(stmt.orelse)
+                    walk_stmts(stmt.finalbody)
+
+        walk_stmts(stmts)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler):
+            scan_exc_block(node.body, node.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            exc_param = _error_handler_exc_param(node)
+            if exc_param is not None:
+                scan_exc_block(node.body, exc_param)
+
     return hits
 
 
