@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 dependencies = [
     "PyYAML>=6.0.1",
     "Jinja2>=3.1.4",
-    "streamlit>=1.38.0",
+    "streamlit>=1.68.0",
 ]
 [project.optional-dependencies]
 dev = [

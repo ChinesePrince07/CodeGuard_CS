@@ -17,7 +17,7 @@ from typing import Optional
 from codeguard.core.models import Finding
 
 PRIVACY_NOTICE = (
-    "AVISO DE PRIVACIDADE (RNF-05): Ao solicitar explicação via provedor externo de IA, "
+    "AVISO DE PRIVACIDADE: Ao solicitar explicação via provedor externo de IA, "
     "apenas o trecho do achado selecionado e os metadados da regra serão enviados à API configurada. "
     "Nunca envie segredos reais de produção."
 )
