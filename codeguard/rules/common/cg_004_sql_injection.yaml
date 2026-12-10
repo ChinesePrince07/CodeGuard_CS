@@ -11,12 +11,14 @@ ast_check: sql_injection
 patterns:
   - '(?i)(?<![\w$])`\s*(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^`]*\$\{[^}]+\}'
   - '(?i)(?:"\s*(?:SELECT\b[^"]*\bFROM\b|INSERT\s+INTO\b|UPDATE\s+\S+\s+SET\b|DELETE\s+FROM\b)[^"]*"|''\s*(?:SELECT\b[^'']*\bFROM\b|INSERT\s+INTO\b|UPDATE\s+\S+\s+SET\b|DELETE\s+FROM\b)[^'']*'')\s*\+\s*[A-Za-z_$]'
+  # (?s): testados no arquivo inteiro, para SQL dividido em várias linhas.
+  - '(?is)(?<![\w$])(?<![^=]>)`\s*(?:SELECT\b(?=[^`]*\bFROM\b)|INSERT\s+INTO\b|UPDATE\s+[^\s`]+\s+SET\b|DELETE\s+FROM\b)[^`]*?\$\{'
+  - '(?is)(?<!\\)(?=["''][ \t]*(?:SELECT\b|INSERT[ \t]+INTO\b|DELETE[ \t]+FROM\b|UPDATE[ \t]+[^\s"'']+(?:[ \t]+|[ \t]*["'']\s*\+\s*["''][ \t]*)SET\b))(?:(?!["''][ \t]*SELECT\b)|(?=(?:(?:"(?:[^"\\\n]|\\.)*"|''(?:[^''\\\n]|\\.)*'')\s*\+\s*){0,50}?(?:"(?:[^"\\\n]|\\.)*?\bFROM\b|''(?:[^''\\\n]|\\.)*?\bFROM\b)))(?:(?:"(?:[^"\\\n]|\\.)*"|''(?:[^''\\\n]|\\.)*'')\s*\+\s*){1,50}[A-Za-z_$]'
 description: >
   A construção dinâmica de instruções SQL concatenando variáveis permite que um
   atacante altere a lógica da consulta (SQL Injection), lendo ou destruindo dados do
   banco. Limitações conhecidas: consultas montadas em duas etapas com variáveis
-  intermediárias (ex.: base = 'SELECT ...'; q = base + uid) e template literals
-  JavaScript divididos em várias linhas não são detectados pela varredura linha a linha.
+  intermediárias (ex.: base = 'SELECT ...'; q = base + uid) não são detectadas.
   Template literals com tag (sql`...`, prisma.$queryRaw`...`) são parametrizados pela
   biblioteca e não alertam.
 recommendation: Utilize consultas parametrizadas (prepared statements / placeholders) ou métodos seguros de ORM sem interpolar strings.

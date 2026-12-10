@@ -4,12 +4,10 @@ from __future__ import annotations
 
 from ._case import Case, neg, pos
 
-# Limitações conhecidas da CG-004 (não cobertas de propósito; exigem análise de fluxo de dados
-# ou varredura multilinha, fora do escopo do MVP):
+# Limitações conhecidas da CG-004 (não cobertas de propósito; fora do escopo do MVP):
 #   - SQL montado em duas etapas: base = "SELECT ..."; cur.execute(base + uid)
 #   - acumulação com +=: q = "SELECT ... WHERE 1=1"; q += " AND n = '" + n + "'"
 #   - operador % aplicado a uma variável que guarda o SQL: cur.execute(tpl % i)
-#   - concatenação JavaScript quebrada em várias linhas e template literal multilinha
 #   - variável entre parênteses após o +: db.query("SELECT ... " + (id))
 
 CASES: list[Case] = [
@@ -606,6 +604,177 @@ CASES: list[Case] = [
         "concatenação de dois literais SQL sem variável",
         """
         db.query("SELECT * " + "FROM users");
+        """,
+    ),
+    # --- JavaScript: SQL dividido em várias linhas ---
+    pos(
+        "CG-004",
+        "javascript",
+        "template literal multilinha com SELECT",
+        r"""
+        db.query(`
+          SELECT id, nome
+          FROM users
+          WHERE id = ${id}
+        `);
+        """,
+    ),
+    pos(
+        "CG-004",
+        "javascript",
+        "template literal multilinha com a interpolação antes do FROM",
+        r"""
+        db.query(`
+          SELECT
+            ${colunas}
+          FROM users
+        `);
+        """,
+    ),
+    pos(
+        "CG-004",
+        "javascript",
+        "template literal multilinha com INSERT",
+        r"""
+        db.query(`
+          INSERT INTO users (nome)
+          VALUES ('${nome}')
+        `);
+        """,
+    ),
+    pos(
+        "CG-004",
+        "javascript",
+        "template literal multilinha com UPDATE",
+        r"""
+        db.query(`UPDATE users
+          SET nome = '${nome}'
+          WHERE id = 1`);
+        """,
+    ),
+    pos(
+        "CG-004",
+        "javascript",
+        "template literal multilinha com DELETE",
+        r"""
+        db.query(`
+          DELETE FROM users
+          WHERE id = ${id}
+        `);
+        """,
+    ),
+    pos(
+        "CG-004",
+        "javascript",
+        "concatenação multilinha com FROM na primeira string",
+        r"""
+        db.query("SELECT * FROM users " +
+          "WHERE nome = '" + nome + "'");
+        """,
+    ),
+    pos(
+        "CG-004",
+        "javascript",
+        "concatenação multilinha com FROM na segunda string e + no início da linha",
+        r"""
+        db.query('SELECT * '
+          + 'FROM users WHERE id = '
+          + id);
+        """,
+    ),
+    pos(
+        "CG-004",
+        "javascript",
+        "concatenação multilinha com SET na segunda string",
+        r"""
+        db.query("UPDATE users " +
+          "SET nome = '" + nome + "'");
+        """,
+    ),
+    pos(
+        "CG-004",
+        "javascript",
+        "concatenação multilinha com comentário entre as partes",
+        r"""
+        db.query("SELECT * FROM users " + // filtro
+          "WHERE id = " + id);
+        """,
+    ),
+    pos(
+        "CG-004",
+        "javascript",
+        "aspa escapada dentro da string SQL",
+        r"""
+        db.query('SELECT * FROM users WHERE nome = \'' + nome + '\'');
+        """,
+    ),
+    neg(
+        "CG-004",
+        "javascript",
+        "template literal multilinha sem interpolação",
+        r"""
+        db.query(`
+          SELECT *
+          FROM users
+          WHERE id = $1
+        `, [id]);
+        const msg = `Olá, ${nome}`;
+        """,
+    ),
+    neg(
+        "CG-004",
+        "javascript",
+        "tagged template multilinha, inclusive com tipo genérico do TypeScript",
+        r"""
+        const a = await sql`
+          SELECT * FROM users
+          WHERE id = ${id}
+        `;
+        const b = await prisma.$queryRaw<User[]>`
+          SELECT * FROM users
+          WHERE id = ${id}
+        `;
+        """,
+    ),
+    neg(
+        "CG-004",
+        "javascript",
+        "concatenação multilinha só de literais, com parâmetros separados",
+        r"""
+        db.query("SELECT * " +
+          "FROM users " +
+          "WHERE id = ?", [id]);
+        """,
+    ),
+    neg(
+        "CG-004",
+        "javascript",
+        "textos multilinha iniciados por select e update que não são SQL",
+        r"""
+        const a = `
+          Update disponível
+          Versão ${versao}
+        `;
+        const b = `
+          Select an option:
+          ${opcoes}
+        `;
+        const c = "Update offset " +
+          "for " + nome;
+        """,
+    ),
+    neg(
+        "CG-004",
+        "javascript",
+        "SQL multilinha comentado",
+        r"""
+        /*
+        db.query(`
+          SELECT * FROM users
+          WHERE id = ${id}
+        `);
+        */
+        const x = 1;
         """,
     ),
 ]

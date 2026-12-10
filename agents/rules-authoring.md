@@ -77,6 +77,9 @@ comentário real, nunca dentro de string.
 
 ## Cuidados com regex
 
+- Os padroes sao testados linha a linha. Para casar codigo dividido em varias linhas, comece o
+  padrao com `(?s)`: ele passa a ser testado no arquivo inteiro, e o achado aponta para a linha
+  em que a ocorrencia comeca.
 - Prefira padroes especificos para reduzir falsos positivos.
 - Escape aspas e barras corretamente no YAML.
 - Evite `.*` guloso sem necessidade.
