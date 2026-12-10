@@ -15,7 +15,7 @@ Use antes de abrir PR ou commitar.
       `engine`, `description`, `recommendation`, `bad_example`, `good_example`
       e `references`.
 - [ ] Caso positivo e negativo adicionados em `tests/test_rules.py`.
-- [ ] Benchmark continua 100% (39 VP, 0 FP, 0 FN).
+- [ ] Benchmark continua 100% (42 VP, 0 FP, 0 FN).
 
 ## Backend
 
