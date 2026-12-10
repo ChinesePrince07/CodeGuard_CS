@@ -143,6 +143,10 @@ def apply_regex_rules(
                 continue
 
             suppression_reason = check_suppression(line_comment(comment_texts, line_num), rule.id)
+            # Também vale na linha anterior, desde que ela contenha somente comentário
+            # (mesmo critério do ast_engine.py).
+            if not suppression_reason and line_idx > 0 and not masked_lines[line_idx - 1].strip():
+                suppression_reason = check_suppression(line_comment(comment_texts, line_num - 1), rule.id)
             if suppression_reason:
                 ignored.append(
                     IgnoredFinding(

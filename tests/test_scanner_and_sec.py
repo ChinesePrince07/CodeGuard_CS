@@ -99,6 +99,21 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
         self.assertEqual((py.findings, len(py.ignored_findings)), ([], 1))
         self.assertEqual((js.findings, len(js.ignored_findings)), ([], 1))
 
+    def test_suppression_on_previous_comment_line_in_regex_rules(self) -> None:
+        for comment in ("// codeguard:ignore CG-005", "/* codeguard:ignore */"):
+            res = self._scan_rule("CG-005", f"{comment}\neval(x);\n", "javascript", "a.js")
+            self.assertEqual((res.findings, len(res.ignored_findings)), ([], 1), comment)
+
+        xss = "# codeguard:ignore CG-007\nhtml = render_template_string(user_input)\n"
+        res = self._scan_rule("CG-007", xss, "python", "a.py")
+        self.assertEqual((res.findings, len(res.ignored_findings)), ([], 1))
+
+    def test_suppression_beside_code_does_not_reach_next_line(self) -> None:
+        code = "foo(); // codeguard:ignore CG-005\neval(x);\n"
+        res = self._scan_rule("CG-005", code, "javascript", "a.js")
+        self.assertEqual([f.line for f in res.findings], [2])
+        self.assertEqual(res.ignored_findings, [])
+
     def test_codeguard_ignore_on_decorated_routes(self) -> None:
         # 1. Marcador na linha do def
         on_def = self._scan_rule(
@@ -515,6 +530,14 @@ class TestBenchmarkAndSampleProjects(unittest.TestCase):
             limpo.write_text("x = 1\n", encoding="utf-8")
             rc_ok = cli_main(["scan", str(limpo)])
             self.assertEqual(rc_ok, 0, "arquivo limpo sem --fail-on-findings deve retornar 0")
+
+    def test_cli_scan_corrupted_zip_returns_2(self) -> None:
+        """Pacote .zip corrompido retorna codigo 2, com ou sem --fail-on-findings."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ruim = Path(tmpdir) / "ruim.zip"
+            ruim.write_bytes(b"lixo")
+            self.assertEqual(cli_main(["scan", str(ruim)]), 2)
+            self.assertEqual(cli_main(["scan", str(ruim), "--fail-on-findings"]), 2)
 
     def test_benchmark_min_precision_quality_gate(self) -> None:
         """--min-precision acima da precisao atual (1.0) deve fazer o benchmark retornar 1."""
