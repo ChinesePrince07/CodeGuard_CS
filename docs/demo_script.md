@@ -14,8 +14,8 @@ Este roteiro acompanha exatamente a **Seção 10** do plano de implementação p
 
 ## Passo 3 — Explorar os Achados Principais (1 min 15s)
 Mostre na tabela como ambos os motores trabalham juntos:
-- **Regex (`CG-001`, `CG-004`, `CG-007`):** `API_KEY` hardcoded, `SELECT` com f-string e `render_template_string` vulnerável a XSS.
-- **AST Estrutural (`CG-013`, `CG-014`, `CG-020`):** rota `/usuarios/busca` sem `@login_required`, rota `/faturas/<invoice_id>` com IDOR provável e upload de arquivo sem `secure_filename` / validação de extensão.
+- **Regex (`CG-007`):** `render_template_string` vulnerável a XSS.
+- **AST Estrutural (`CG-001`, `CG-004`, `CG-013`, `CG-014`, `CG-020`):** `API_KEY` hardcoded, `SELECT` com f-string, rota `/usuarios/busca` sem `@login_required`, rota `/faturas/<invoice_id>` com IDOR provável e upload de arquivo sem `secure_filename` / validação de extensão.
 
 ## Passo 4 — Abrir um Achado e Mostrar o Caráter Didático (1 min)
 1. Expanda o achado `CG-004` ou `CG-013`.

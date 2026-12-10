@@ -1,0 +1,16 @@
+{
+  "project_name": "Delivery (Flask, JavaScript e dependências)",
+  "expected_findings": [
+    {"file": "app.py", "line": 13, "rule_id": "CG-021", "description": "proteção CSRF desligada"},
+    {"file": "app.py", "line": 19, "rule_id": "CG-009", "description": "cookie do usuário desserializado com pickle"},
+    {"file": "app.py", "line": 26, "rule_id": "CG-015", "description": "nome usado sem validação na página"},
+    {"file": "app.py", "line": 27, "rule_id": "CG-007", "description": "nome concatenado no template"},
+    {"file": "app.py", "line": 31, "rule_id": "CG-013", "description": "localização dos entregadores sem autenticação"},
+    {"file": "app.py", "line": 38, "rule_id": "CG-017", "description": "assinatura do JWT não é verificada"},
+    {"file": "app.py", "line": 41, "rule_id": "CG-010", "description": "certificado TLS não verificado"},
+    {"file": "app.py", "line": 49, "rule_id": "CG-020", "description": "upload sem validar tipo nem nome"},
+    {"file": "static/mapa.js", "line": 5, "rule_id": "CG-007", "description": "observação do cliente inserida como HTML"},
+    {"file": "requirements.txt", "line": 1, "rule_id": "CG-022", "description": "dependência sem versão"},
+    {"file": "requirements.txt", "line": 3, "rule_id": "CG-022", "description": "versão com CVE conhecida"}
+  ]
+}

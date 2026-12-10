@@ -1,0 +1,14 @@
+{
+  "project_name": "Controle financeiro (Express e TypeScript)",
+  "expected_findings": [
+    {"file": "src/app.ts", "line": 9, "rule_id": "CG-012", "description": "qualquer origem liberada"},
+    {"file": "src/app.ts", "line": 19, "rule_id": "CG-018", "description": "stack trace devolvido ao cliente"},
+    {"file": "src/auth.ts", "line": 10, "rule_id": "CG-002", "description": "senha comparada em texto puro"},
+    {"file": "src/auth.ts", "line": 19, "rule_id": "CG-017", "description": "token lido sem verificar assinatura"},
+    {"file": "src/auth.ts", "line": 29, "rule_id": "CG-011", "description": "token de redefinição previsível"},
+    {"file": "src/auth.ts", "line": 30, "rule_id": "CG-003", "description": "senha com SHA-1"},
+    {"file": "src/lancamentos.ts", "line": 5, "rule_id": "CG-015", "description": "datas vão sem validação para a consulta"},
+    {"file": "src/lancamentos.ts", "line": 6, "rule_id": "CG-004", "description": "datas interpoladas no SQL"},
+    {"file": "src/lancamentos.ts", "line": 16, "rule_id": "CG-015", "description": "redirecionamento aberto"}
+  ]
+}

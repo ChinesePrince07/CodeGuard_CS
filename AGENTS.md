@@ -12,7 +12,7 @@
    - agents/change-checklist.md - checklist de PR/commit
 
 2. Comando obrigatório
-   - pytest deve passar em todos os branches (90 testes atuais)
+   - pytest deve passar em todos os branches
    - ruff check . deve passar (lint)
 
 3. Regra de ouro
@@ -21,7 +21,7 @@
    - Nova regra YAML deve ter teste positivo + negativo em tests/test_rules.py
 
 4. Fluxo de CI
-   - pytest no GitHub Actions (matriz 3.11/3.12/3.13)
+   - pytest no GitHub Actions (matriz 3.11/3.12)
    - ruff check no GitHub Actions
    - Benchmark no GitHub Actions (deve manter 100% VP/FP/FN)
 

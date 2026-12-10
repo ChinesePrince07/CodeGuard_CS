@@ -1,0 +1,11 @@
+{
+  "project_name": "Loja virtual (Flask)",
+  "expected_findings": [
+    {"file": "app.py", "line": 7, "rule_id": "CG-001", "description": "secret_key fixa no código"},
+    {"file": "app.py", "line": 30, "rule_id": "CG-015", "description": "categoria vai sem validação para a consulta"},
+    {"file": "app.py", "line": 33, "rule_id": "CG-004", "description": "filtro SQL concatenado"},
+    {"file": "app.py", "line": 41, "rule_id": "CG-014", "description": "pedido de outro cliente pode ser lido"},
+    {"file": "app.py", "line": 46, "rule_id": "CG-013", "description": "rota administrativa sem autenticação"},
+    {"file": "app.py", "line": 55, "rule_id": "CG-008", "description": "debug ativo"}
+  ]
+}
