@@ -329,7 +329,7 @@ class CodeGuardScanner:
                 continue
 
             try:
-                text = raw_bytes.decode("utf-8")
+                text = raw_bytes.decode("utf-8-sig")
             except UnicodeDecodeError:
                 # latin-1 decodifica qualquer sequência de bytes, então não há segunda falha possível.
                 text = raw_bytes.decode("latin-1")
@@ -475,7 +475,7 @@ class CodeGuardScanner:
                     continue
 
                 try:
-                    text = data.decode("utf-8")
+                    text = data.decode("utf-8-sig")
                 except UnicodeDecodeError:
                     text = data.decode("latin-1", errors="replace")
 
@@ -574,7 +574,7 @@ class CodeGuardScanner:
             return
 
         try:
-            text = raw.decode("utf-8")
+            text = raw.decode("utf-8-sig")
         except UnicodeDecodeError:
             text = raw.decode("latin-1", errors="replace")
 

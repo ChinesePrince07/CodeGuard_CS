@@ -277,6 +277,25 @@ class TestScannerSecurityAndFeatures(unittest.TestCase):
         self.assertTrue(any(e.error_type == "UnsafeArchivePath" for e in res.errors))
         self.assertTrue(any("node_modules" in s["file"] for s in res.skipped_files))
 
+    def test_file_with_bom_is_analyzed_in_upload_zip_and_path(self) -> None:
+        raw = "eval(x)\n".encode("utf-8-sig")
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            zf.writestr("bom.py", raw)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "bom.py"
+            path.write_bytes(raw)
+            results = {
+                "upload": CodeGuardScanner().scan_uploaded_files([("bom.py", raw)]),
+                "zip": CodeGuardScanner().scan_uploaded_files([("projeto.zip", buffer.getvalue())]),
+                "caminho": CodeGuardScanner().scan_path(path),
+            }
+        for origin, result in results.items():
+            with self.subTest(origem=origin):
+                self.assertEqual(result.errors, [])
+                found = [(f.rule_id, f.line, f.column) for f in result.findings]
+                self.assertEqual(found, [("CG-005", 1, 1)])
+
     def test_zip_encrypted_entry_does_not_abort_whole_archive(self) -> None:
         """Entrada criptografada (RuntimeError na leitura) gera ScanError e não impede as demais."""
         buf = io.BytesIO()
