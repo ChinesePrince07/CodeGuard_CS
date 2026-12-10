@@ -15,18 +15,20 @@ from codeguard.report.exporter import (
     export_markdown,
     export_sarif,
 )
-from codeguard.report.redaction import mask_secrets
+from codeguard.report.redaction import _mask_secret_line, mask_secrets
 
 SECRET = "sk-9f8e7d6c5b4a3210XYZ"  # chave fictícia
 SECRET_TAIL = SECRET[4:]  # parte que nunca pode aparecer no relatório
 OTHER_SECRET = "SuperSenhaSecreta123"  # senha fictícia
 
 
-def _scan(code: str) -> ScanResult:
+def _scan(code: str, language: str = "python") -> ScanResult:
     rules = load_rules()
     config = ScanConfig(enabled_rule_ids={rule.id for rule in rules})
     scanner = CodeGuardScanner(rules=rules, config=config)
-    return scanner.scan_snippet(code, language="python", virtual_filename="trecho.py")
+    return scanner.scan_snippet(
+        code, language=language, virtual_filename="trecho.py" if language == "python" else "trecho.js"
+    )
 
 
 class TestMaskSecrets(unittest.TestCase):
@@ -62,10 +64,10 @@ class TestMaskSecrets(unittest.TestCase):
         self.assertEqual(mask_secrets(once), once)
 
     def test_long_lines_do_not_hang(self) -> None:
-        for piece in ("a_", "a.", "-eyJabcdefgh", "token=", "password "):
+        for piece in ("a_", "a.", "-eyJabcdefgh", "token=", "password ", '\\"', "'a',"):
             with self.subTest(trecho=piece):
                 start = time.perf_counter()
-                mask_secrets(piece * (50_000 // len(piece)))
+                _mask_secret_line(piece * (50_000 // len(piece)))
                 self.assertLess(time.perf_counter() - start, 1)
 
 
@@ -121,6 +123,49 @@ class TestContextAndIgnoredFindingsAreMasked(unittest.TestCase):
             with self.subTest(formato=name):
                 self.assertNotIn(SECRET_TAIL, content)
                 self.assertNotIn(OTHER_SECRET, content)
+
+    def test_other_ways_of_writing_secrets_do_not_leak(self) -> None:
+        cases = {
+            "python": (
+                f'if senha == "{OTHER_SECRET}":\n    pass\n',
+                f'if "{OTHER_SECRET}" == senha:\n    pass\n',
+                f'if password.strip() == "{OTHER_SECRET}":\n    pass\n',
+                f'app.config["SECRET_KEY"] = "{OTHER_SECRET}"\n',
+                f'import os\nk = os.environ.get("API_KEY", "{OTHER_SECRET}")\n',
+                f'headers = {{"Authorization": "Bearer {OTHER_SECRET}"}}\n',
+                f'passphrase = "{OTHER_SECRET}"\n',
+                f'password = "it\'s{OTHER_SECRET}"\n',
+                f'API_KEY: str = "{OTHER_SECRET}"\n',
+                f'conectar(\n    password=(\n        "{OTHER_SECRET}"\n    ),\n)\n',
+            ),
+            "javascript": (
+                f'if (password === "{OTHER_SECRET}") {{ ok(); }}\n',
+                f'if (req.body["password"].trim() === "{OTHER_SECRET}") {{ ok(); }}\n',
+                f'headers.set("Authorization", "Bearer {OTHER_SECRET}");\n',
+            ),
+        }
+        for language, snippets in cases.items():
+            for code in snippets:
+                with self.subTest(codigo=code):
+                    # O eval ao lado gera outro achado, que traz o segredo nas linhas de contexto.
+                    result = _scan(code + "eval(x)\n", language)
+                    self.assertTrue({"CG-001", "CG-002"} & {f.rule_id for f in result.findings})
+                    self.assertIn("CG-005", {f.rule_id for f in result.findings})
+                    for export in (export_html, export_json, export_markdown, export_sarif):
+                        self.assertNotIn(OTHER_SECRET, export(result))
+
+    def test_private_key_body_does_not_leak(self) -> None:
+        body = "MIIEpAIBAAKCAQEA" + "x7Qz" * 12  # conteúdo fictício
+        result = _scan(f'PEM = """-----BEGIN RSA PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----"""\n')
+        self.assertTrue(result.findings)
+        self.assertNotIn(body, export_json(result))
+
+    def test_secret_finding_keeps_names_and_messages(self) -> None:
+        result = _scan('if usuario_db["senha"] == senha_recebida:\n    print("acesso liberado")\n')
+        self.assertIn("CG-002", {f.rule_id for f in result.findings})
+        exported = json.loads(export_json(result))["findings"][0]
+        self.assertEqual(exported["snippet"], 'if usuario_db["senha"] == senha_recebida:')
+        self.assertIn('print("acesso liberado")', exported["context_after"][0])
 
 
 if __name__ == "__main__":
