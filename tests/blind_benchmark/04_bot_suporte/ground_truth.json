@@ -1,0 +1,12 @@
+{
+  "project_name": "Bot de suporte (script Python)",
+  "expected_findings": [
+    {"file": "bot.py", "line": 14, "rule_id": "CG-001", "description": "token do bot fixo no código"},
+    {"file": "bot.py", "line": 18, "rule_id": "CG-019", "description": "token gravado no log"},
+    {"file": "bot.py", "line": 19, "rule_id": "CG-010", "description": "certificado TLS não verificado"},
+    {"file": "bot.py", "line": 27, "rule_id": "CG-006", "description": "argumento do usuário vai para o shell"},
+    {"file": "bot.py", "line": 29, "rule_id": "CG-006", "description": "comando concatenado"},
+    {"file": "bot.py", "line": 31, "rule_id": "CG-005", "description": "eval com texto do usuário"},
+    {"file": "bot.py", "line": 34, "rule_id": "CG-011", "description": "senha gerada com random"}
+  ]
+}

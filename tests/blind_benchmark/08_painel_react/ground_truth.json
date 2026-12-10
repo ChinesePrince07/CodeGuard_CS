@@ -1,0 +1,11 @@
+{
+  "project_name": "Painel administrativo (React e TypeScript)",
+  "expected_findings": [
+    {"file": "src/api.ts", "line": 2, "rule_id": "CG-001", "description": "API key fixa no código"},
+    {"file": "src/api.ts", "line": 5, "rule_id": "CG-019", "description": "senha no console"},
+    {"file": "src/api.ts", "line": 15, "rule_id": "CG-011", "description": "ID de sessão previsível"},
+    {"file": "src/Painel.tsx", "line": 14, "rule_id": "CG-007", "description": "nome do usuário em innerHTML"},
+    {"file": "src/Painel.tsx", "line": 18, "rule_id": "CG-005", "description": "código montado com new Function"},
+    {"file": "src/Painel.tsx", "line": 27, "rule_id": "CG-007", "description": "HTML do aviso sem sanitização"}
+  ]
+}

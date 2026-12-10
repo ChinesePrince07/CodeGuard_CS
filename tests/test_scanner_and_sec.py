@@ -483,7 +483,7 @@ class TestBenchmarkAndSampleProjects(unittest.TestCase):
                 f"Versão segura de {project_name} gerou alertas indevidos: {[f.to_dict() for f in safe_res.findings]}",
             )
 
-            report = evaluate_against_ground_truth(vuln_res, gt_path, safe_result=safe_res)
+            report = evaluate_against_ground_truth(vuln_res, gt_path, safe_result=safe_res, line_tolerance=0)
             self.assertEqual(
                 report.fn,
                 0,

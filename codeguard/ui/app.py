@@ -175,8 +175,16 @@ def snippet_virtual_name(lang_choice, text, detector=detect_language):
     detected = detector(None, text)
     return {"python": "trecho.py", "javascript": "trecho.js"}.get(detected, "trecho_colado")
 
+def empty_state_kind(result, upload_info):
+    """Decide a mensagem de estado vazio: 'no_supported', 'failed' ou 'clean'."""
+    if upload_info is not None and upload_info["supported"] == 0:
+        return "no_supported"
+    if result.errors:
+        return "failed"
+    return "clean"
+
 def _render_highlighted_code(finding: Finding) -> str:
-    """Monta visualização do trecho com contexto e destaque claro na linha do achado (RF-19)."""
+    """Monta visualização do trecho com contexto e destaque claro na linha do achado."""
     block_lines: list[str] = []
     for line in finding.context_before:
         block_lines.append(f"   {line}")
@@ -189,7 +197,7 @@ def _render_highlighted_code(finding: Finding) -> str:
 def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: bool, ai_key: str, upload_info: dict | None = None,) -> None:
     s = result.to_dict()["summary"]
 
-    # Painel de Resumo (RF-22, RF-30, RF-33)
+    # Painel de Resumo
     col1, col2, col3, col4, col5 = st.columns(5)
     col1.metric("Score de Risco", f"{s['risk_score']}/100")
     risk_color, risk_icon = next(
@@ -202,7 +210,7 @@ def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: 
     col4.metric("Média / Baixa", f"{s['by_severity']['medium']} / {s['by_severity']['low']}")
     col5.metric("Suprimidos (ignore)", s["total_ignored"])
 
-    # Exportação de Relatórios (RF-28, RF-29)
+    # Exportação de Relatórios
     exp_c1, exp_c2, exp_c3, exp_c4 = st.columns(4)
     exp_c1.download_button(
         "Exportar Relatório HTML",
@@ -255,26 +263,32 @@ def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: 
             for err in result.errors:
                 st.warning(f"**{err.file_path}** (`{err.error_type}`): {err.message}")
 
-    # Estado vazio transparente (RF-23, RNF-09)
+    # Estado vazio transparente
     if not result.findings:
-        if upload_info is not None and upload_info["supported"] == 0:
+        state = empty_state_kind(result, upload_info)
+        if state == "no_supported":
             st.warning("Nenhum arquivo suportado foi analisado, então não há resultado para mostrar.")
+        elif state == "failed":
+            st.warning(
+                "A análise não foi concluída em todos os arquivos (veja os avisos acima), "
+                "então não dá para afirmar que o código está livre de padrões inseguros."
+            )
         else:
             st.success(
                 "Nenhum padrão inseguro conhecido pelas regras ativas foi identificado nos arquivos analisados."
             )
             st.info(
-                "**Nota de transparência (RNF-09):** O CodeGuard verifica padrões estáticos específicos "
+                "**Nota de transparência:** O CodeGuard verifica padrões estáticos específicos "
                 "(regex e AST). A ausência de alertas não garante inexistência de falhas de lógica de negócio "
                 "nem substitui revisão humana ou SAST completo."
             )
     else:
-        # Resumo por Categoria OWASP (RF-22)
+        # Resumo por Categoria OWASP
         with st.expander("Distribuição por Categoria OWASP Top 10", expanded=False):
             for cat, count in s["by_category"].items():
                 st.write(f"- **{cat}**: {count} achado(s)")
 
-        # Filtros combináveis (RF-21)
+        # Filtros combináveis
         st.subheader("Filtros de Achados")
         all_sevs = ["critical", "high", "medium", "low"]
         sev_labels = {"critical": "Crítica", "high": "Alta", "medium": "Média", "low": "Baixa"}
@@ -359,7 +373,7 @@ def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: 
 
                     if f.references:
                         refs_md = " • ".join(f"[{url}]({url})" for url in f.references)
-                        st.markdown(f"**Referências para aprofundamento (RF-27):** {refs_md}")
+                        st.markdown(f"**Referências para aprofundamento:** {refs_md}")
 
                     if ai_enabled:
                         btn_key = f"ai_btn_{idx}_{f.file_path}_{f.line}_{f.rule_id}"
@@ -373,7 +387,7 @@ def _render_findings_section(result: ScanResult, ai_enabled: bool, ai_external: 
                             st.code(ai_resp.suggested_fix, language=f.language if f.language != "config" else "text")
                             st.caption(f"⚠️ {ai_resp.disclaimer}")
 
-    # Registro de achados ignorados por codeguard:ignore (RF-33)
+    # Registro de achados ignorados por codeguard:ignore
     if result.ignored_findings:
         with st.expander(f"🙈 Achados Suprimidos por `codeguard:ignore` ({len(result.ignored_findings)})"):
             ig_rows = [
@@ -573,30 +587,30 @@ def main() -> None:
         st.error(f"Erro ao carregar regras de segurança: {exc}")
         st.stop()
 
-    # Barra lateral de configurações (RF-17, RF-34, RF-35, Módulo I)
+    # Barra lateral de configurações
     with st.sidebar:
         st.header("Configurações da Análise")
         min_sev_str = st.selectbox(
-            "Severidade mínima (RF-34)",
+            "Severidade mínima",
             options=["low", "medium", "high", "critical"],
             index=0,
             format_func=lambda s: Severity.from_str(s).label_pt,
         )
 
-        with st.expander("Ativar / Desativar Regras (RF-17)", expanded=False):
+        with st.expander("Ativar / Desativar Regras", expanded=False):
             enabled_ids: set[str] = set()
             for r in all_rules:
                 if st.checkbox(f"{r.id} — {r.name}", value=True, key=f"rule_toggle_{r.id}"):
                     enabled_ids.add(r.id)
 
         extra_excluded = st.text_input(
-            "Pastas excluídas (separadas por vírgula, RF-35)",
+            "Pastas excluídas (separadas por vírgula)",
             value=format_excluded_dirs(ScanConfig().excluded_dirs),
         )
 
         st.divider()
         st.subheader("🤖 Apoio por IA (Opcional)")
-        ai_enabled = st.checkbox("Habilitar explicação/sugestão assistida (RF-36/37)", value=False)
+        ai_enabled = st.checkbox("Habilitar explicação/sugestão assistida", value=False)
         ai_external = False
         ai_key = ""
         if ai_enabled:
@@ -656,7 +670,7 @@ def main() -> None:
         elif input_mode == "Colar Trecho de Código":
             c_lang, _ = st.columns([1, 3])
             lang_choice = c_lang.selectbox(
-                "Linguagem (RF-04)",
+                "Linguagem",
                 options=["auto", "python", "javascript", "config"],
                 format_func=lambda x: "Detectar automaticamente" if x == "auto" else x.capitalize(),
             )
@@ -677,7 +691,7 @@ def main() -> None:
                     st.session_state["last_upload_info"] = None
 
         else:
-            sample_name = st.selectbox("Escolha um exemplo pronto (RF-06):", list(DEMO_SAMPLES.keys()))
+            sample_name = st.selectbox("Escolha um exemplo pronto:", list(DEMO_SAMPLES.keys()))
             sample_lang, sample_code = DEMO_SAMPLES[sample_name]
             st.code(sample_code, language=sample_lang)
             if st.button("Carregar e Analisar Exemplo", type="primary"):
@@ -700,7 +714,7 @@ def main() -> None:
             )
 
     with tab_catalog:
-        st.subheader("Catálogo Navegável de Regras de Segurança (RF-15)")
+        st.subheader("Catálogo Navegável de Regras de Segurança")
         search_q = st.text_input("Filtrar regras por ID, nome, CWE ou categoria OWASP:", "")
         for rule in all_rules:
             haystack = f"{rule.id} {rule.name} {rule.category} {rule.cwe} {' '.join(rule.languages)}".lower()
@@ -722,7 +736,7 @@ def main() -> None:
     with tab_about:
         st.markdown(
             """
-            ### Princípios e Limitações Assumidas (RNF-04, RNF-09)
+            ### Princípios e Limitações Assumidas
             - **Explicabilidade total:** todo alerta aponta para uma regra legível em `codeguard/rules/**/*.yaml`.
             - **Execução zero:** o código enviado jamais é executado; apenas lido estaticamente via expressões regulares e árvore sintática (`ast.parse`).
             - **Falsos positivos e negativos:** análises locais sem fluxo de dados interprocedural (*taint analysis*) podem gerar falsos positivos ou não detectar vulnerabilidades espalhadas entre múltiplos módulos. Utilize `# codeguard:ignore` (ou `// codeguard:ignore`) para suprimir falsos positivos auditados.

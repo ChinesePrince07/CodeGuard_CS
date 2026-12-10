@@ -34,12 +34,13 @@ class TestCatalogMetadata(unittest.TestCase):
             self.assertGreaterEqual(len(r.references), 1, f"Sem referências em {r.id}")
 
     def test_catalog_regex_patterns_resist_redos_inputs(self) -> None:
-        """Smoke test anti-ReDoS: cada padrão contra 6 entradas hostis em < 0,5 s."""
+        """Smoke test anti-ReDoS: cada padrão contra 7 entradas hostis em < 0,5 s."""
         hostile_inputs = [
             # Formas específicas das regras de injeção/XSS (50k caracteres)
             "{{" + ("a|" * 25_000),
             "`SELECT " + ("${a}" * 12_500),
             ".innerHTML" + (" " * 50_000),
+            '"SELECT \\' * 5_500,
             # Entradas clássicas de backtracking: repetição seguida de um terminador que nunca casa.
             # Mantidas curtas (25 repetições): um padrão catastrófico já estoura 0,5 s, sem travar o teste.
             "a" * 25 + "!",
@@ -185,6 +186,25 @@ class TestEveryRulePositiveAndNegative(unittest.TestCase):
             'subprocess.run(f"ls {pasta}", shell=True)',
             'subprocess.run(["ls", pasta], check=True)',
         )
+
+    def test_cg_004_js_multiline_points_to_first_line_once(self) -> None:
+        for newline in ("\n", "\r\n"):
+            code = newline.join(
+                [
+                    "function f(db, id, nome) {",
+                    "  db.query(`SELECT ${id}",
+                    "    FROM users WHERE id = ${id}`);",
+                    '  db.query("SELECT * FROM users " +',
+                    """    "WHERE nome = '" + nome + "'");""",
+                    '  db.query("DELETE FROM users " + // codeguard:ignore CG-004',
+                    '    "WHERE id = " + id);',
+                    "}",
+                ]
+            )
+            scanner = CodeGuardScanner(config=ScanConfig(enabled_rule_ids={"CG-004"}))
+            result = scanner.scan_snippet(code, language="javascript", virtual_filename="consulta.js")
+            self.assertEqual([(f.line, f.column) for f in result.findings], [(2, 12), (4, 12)])
+            self.assertEqual([i.line for i in result.ignored_findings], [6])
 
     def test_cg_006_command_injection_multiline_shell_true(self) -> None:
         self._assert_rule_behavior(

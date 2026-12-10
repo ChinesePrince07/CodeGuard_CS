@@ -173,7 +173,7 @@ def _fallback_render_html(data: dict[str, Any], generated_at: str) -> str:
       {findings_html}
     </div>
     {ignored_block}
-    <div class="notice"><strong>Nota de transparência e limitações (RNF-09):</strong> {esc(data["limitations_notice"])}</div>
+    <div class="notice"><strong>Nota de transparência e limitações:</strong> {esc(data["limitations_notice"])}</div>
   </div>
 </body>
 </html>"""
