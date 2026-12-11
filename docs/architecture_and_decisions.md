@@ -15,7 +15,6 @@ flowchart LR
     F --> G["Interface Web (Streamlit)"]
     F --> H["CLI (Terminal)"]
     F --> I["Exportadores (HTML / JSON / Markdown / SARIF)"]
-    F -. "Opcional / Sob demanda" .-> J["Assistente Pedagógico IA (Nunca detecta)"]
 ```
 
 ## 2. Conexão com as Disciplinas do Módulo
@@ -35,11 +34,10 @@ flowchart LR
 | **8.3 Texto vs. Estrutura** | Motor híbrido: Regex (Py/JS/Config) + AST nativo (`ast.parse`) para Python | Permite detectar falhas estruturais impossíveis por busca textual simples, como rotas sem decorador de autenticação (`CG-013`), IDOR (`CG-014`) e upload sem sanitização (`CG-020`). Regras `hybrid` rodam apenas AST em Python (regex só em JS); checkers AST também cobrem `CG-004`, `CG-006`, `CG-009`, `CG-016` e `CG-019`. Comentários são mascarados por `source_utils.mask_comments`, e `codeguard:ignore` só vale em comentário real. |
 | **8.4 Interface** | Interface Web (Streamlit) como principal + CLI completa | Web facilita uso didático e demonstração visual em sala; CLI viabiliza automação local, testes e benchmark reprodutível. |
 | **8.5 Histórico de análises** | Sem persistência de código analisado em banco de dados | Preserva privacidade por padrão (`RNF-05`) e mantém a ferramenta leve e sem necessidade de cadastro (`RNF-01`). |
-| **8.6 IA generativa** | Camada opcional, desligada por padrão, restrita à explicação e sugestão revisável | Respeita rigorosamente o princípio de ferramenta explicável baseada em regras; inclui modo tutor local offline sem envio externo de dados. |
 | **8.7 Severidade** | Fixa por regra (`critical`, `high`, `medium`, `low`) com pesos transparentes | Previsível, auditável e fácil de justificar tecnicamente durante revisões. |
 | **8.8 Medição de qualidade** | Benchmark automatizado com 3 projetos vulneráveis + gabarito JSON + versões corrigidas | Permite reportar Precisão, Recall e F1-Score de forma científica e comprovar zero alertas nas versões corrigidas. |
 
-## 4. Rastreabilidade Completa de Requisitos (RF-01 a RF-37)
+## 4. Rastreabilidade Completa de Requisitos (RF-01 a RF-35)
 
 - **Módulo A (Entrada):** `RF-01` Upload de arquivos, `RF-02` Colagem de trecho, `RF-03` Upload `.zip`, `RF-04` Detecção de linguagem, `RF-05` Limites de tamanho/quantidade/ZipSlip, `RF-06` Exemplos prontos em 1 clique (`codeguard/core/scanner.py`, `codeguard/ui/app.py`).
 - **Módulo B (Análise):** `RF-07` Motor Regex, `RF-08` Motor AST Python, `RF-09` Múltiplos arquivos, `RF-10` Linha/coluna/trecho e contexto, `RF-11` Tolerância a falhas parciais (`SyntaxError`, binários, limites).
@@ -49,4 +47,3 @@ flowchart LR
 - **Módulo F (Relatórios):** `RF-28` Exportação JSON e SARIF, `RF-29` Relatório HTML e Markdown, `RF-30` Score de risco documentado, `RF-31` CLI completa.
 - **Módulo G (Falsos Positivos):** `RF-32` Supressão inline `codeguard:ignore`, `RF-33` Contagem e tabela de achados ignorados.
 - **Módulo H (Configuração):** `RF-34` Severidade mínima configurável, `RF-35` Exclusão de pastas (`node_modules`, `.venv`, etc.).
-- **Módulo I (IA Opcional):** `RF-36` Explicação assistida e `RF-37` Sugestão de correção revisável (`codeguard/core/ai_assistant.py`).
