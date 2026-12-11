@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from codeguard.core.models import Rule, ScanConfig, Severity
+from codeguard.core.models import Rule, ScanConfig, ScanResult, Severity
 from codeguard.core.rule_loader import load_rules
 from codeguard.core.scanner import CodeGuardScanner
 from codeguard.report.exporter import (
@@ -37,40 +37,51 @@ def _load_rules_or_none(rules_dir: Optional[str], include_disabled: bool = False
         return None
 
 
-def _format_console_report(result) -> str:
+def _format_console_report(result: ScanResult) -> str:
     s = result.to_dict()["summary"]
+    scanned_count = s["scanned_files_count"]
     lines = [
         "=" * 72,
         "CodeGuard — Revisão de Código Seguro Baseada em Regras",
         "=" * 72,
-        f"Arquivos analisados : {s['scanned_files_count']} (ignorados/pulados: {s['skipped_files_count']})",
+        f"Arquivos analisados : {scanned_count} (ignorados/pulados: {s['skipped_files_count']})",
         f"Tempo de análise    : {s['duration_ms']} ms",
-        f"Score de Risco      : {s['risk_score']}/100 — {s['risk_level']}",
-        f"Total de Achados    : {s['total_findings']} "
-        f"[Crítica={s['by_severity']['critical']}, Alta={s['by_severity']['high']}, "
-        f"Média={s['by_severity']['medium']}, Baixa={s['by_severity']['low']}]",
-        f"Suprimidos (ignore) : {s['total_ignored']}",
-        "-" * 72,
     ]
 
-    if not result.findings:
-        lines.append("Nenhum padrão inseguro foi detectado pelas regras ativas.")
+    if scanned_count:
+        if result.errors:
+            lines.append("Análise incompleta: o resultado considera apenas os arquivos analisados.")
+        lines.extend(
+            [
+                f"Score de Risco      : {s['risk_score']}/100 — {s['risk_level']}",
+                f"Total de Achados    : {s['total_findings']} "
+                f"[Crítica={s['by_severity']['critical']}, Alta={s['by_severity']['high']}, "
+                f"Média={s['by_severity']['medium']}, Baixa={s['by_severity']['low']}]",
+                f"Suprimidos (ignore) : {s['total_ignored']}",
+            ]
+        )
     else:
-        for idx, f in enumerate(result.findings, start=1):
-            lines.extend(
-                [
-                    f"[{idx}] [{f.severity.label_pt.upper()}] {f.rule_id} - {f.rule_name}",
-                    f"    Local        : {f.file_path}:{f.line}:{f.column}",
-                    f"    Categoria    : {f.category} ({f.cwe})",
-                    f"    Trecho       : {f.snippet}",
-                    f"    Problema     : {f.description}",
-                    f"    Recomendação : {f.recommendation}",
-                    "",
-                ]
-            )
+        lines.append("Nenhum arquivo foi analisado.")
+    lines.append("-" * 72)
+
+    if scanned_count and not (result.findings or result.errors):
+        lines.append("Nenhum padrão inseguro foi detectado pelas regras ativas.")
+
+    for idx, f in enumerate(result.findings, start=1):
+        lines.extend(
+            [
+                f"[{idx}] [{f.severity.label_pt.upper()}] {f.rule_id} - {f.rule_name}",
+                f"    Local        : {f.file_path}:{f.line}:{f.column}",
+                f"    Categoria    : {f.category} ({f.cwe})",
+                f"    Trecho       : {f.snippet}",
+                f"    Problema     : {f.description}",
+                f"    Recomendação : {f.recommendation}",
+                "",
+            ]
+        )
 
     if result.errors:
-        lines.append("Avisos / Erros parciais durante a análise:")
+        lines.append("Avisos / Erros durante a análise:")
         for err in result.errors:
             lines.append(f"  - {err.file_path} [{err.error_type}]: {err.message}")
 

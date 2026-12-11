@@ -79,6 +79,10 @@ python -m codeguard.cli rules
 python -m codeguard.cli benchmark
 ```
 
+No relatório de texto, se nenhum arquivo for analisado, o CodeGuard informa
+isso e omite o score de risco. Se ocorrerem erros após analisar parte dos
+arquivos, o relatório sinaliza que o resultado é parcial.
+
 ### 4. Docker (backend)
 
 A imagem Docker empacota apenas o backend/CLI. Ela não expõe portas nem inicia servidor HTTP: o frontend é uma aplicação Python separada e cuida da rede.

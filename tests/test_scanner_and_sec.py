@@ -12,6 +12,7 @@ import lzma
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -558,14 +559,53 @@ class TestBenchmarkAndSampleProjects(unittest.TestCase):
         """Caminho inexistente (ou --fail-on-findings com erro FileNotFound) retorna codigo 2."""
         with tempfile.TemporaryDirectory() as tmpdir:
             missing = Path(tmpdir) / "nao_existe" / "app.py"
-            rc = cli_main(["scan", str(missing), "--fail-on-findings"])
+            output = io.StringIO()
+            with redirect_stdout(output):
+                rc = cli_main(["scan", str(missing), "--fail-on-findings"])
             self.assertEqual(rc, 2, "caminho inexistente deve retornar 2")
+            report = output.getvalue()
+            self.assertIn("Nenhum arquivo foi analisado.", report)
+            self.assertIn("FileNotFound", report)
+            self.assertNotIn("Score de Risco", report)
+            self.assertNotIn("Nenhum padrão inseguro foi detectado", report)
 
             # Caminho existente sem achados -> 0
             limpo = Path(tmpdir) / "limpo.py"
             limpo.write_text("x = 1\n", encoding="utf-8")
-            rc_ok = cli_main(["scan", str(limpo)])
+            output = io.StringIO()
+            with redirect_stdout(output):
+                rc_ok = cli_main(["scan", str(limpo)])
             self.assertEqual(rc_ok, 0, "arquivo limpo sem --fail-on-findings deve retornar 0")
+            self.assertIn("Score de Risco      : 0/100", output.getvalue())
+            self.assertIn("Nenhum padrão inseguro foi detectado", output.getvalue())
+
+    def test_cli_scan_directory_without_supported_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "notas.txt").write_text("Notas\n", encoding="utf-8")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(cli_main(["scan", tmpdir]), 0)
+
+        report = output.getvalue()
+        self.assertIn("Nenhum arquivo foi analisado.", report)
+        self.assertNotIn("Score de Risco", report)
+        self.assertNotIn("Nenhum padrão inseguro foi detectado", report)
+
+    def test_cli_scan_warns_when_some_files_could_not_be_analyzed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "limpo.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "grande.py").write_bytes(b"#" * (ScanConfig().max_file_size_bytes + 1))
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(cli_main(["scan", tmpdir]), 0)
+
+        report = output.getvalue()
+        self.assertIn("Arquivos analisados : 1", report)
+        self.assertIn("Análise incompleta", report)
+        self.assertIn("Score de Risco      : 0/100", report)
+        self.assertIn("grande.py [FileTooLarge]", report)
+        self.assertNotIn("Nenhum padrão inseguro foi detectado", report)
 
     def test_cli_scan_corrupted_zip_returns_2(self) -> None:
         """Pacote .zip corrompido retorna codigo 2, com ou sem --fail-on-findings."""
